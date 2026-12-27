@@ -257,6 +257,70 @@ do (function()
 		assert(not marks.all(cx)["2"] and marks.all(other)["8"], "pane_closed: " .. tern.json.encode(marks.all(cx)))
 	end)
 
+	check("the sidebar redraws a row's mark and PR chip in place", function()
+		local text, class, attr, removed = {}, {}, {}, {}
+		local ui = setmetatable({
+			text = function(key, value) text[key] = value end,
+			classes = function(key, value) class[key] = value end,
+			attr = function(key, name, value) attr[key .. "." .. name] = value end,
+			remove = function(key) removed[key] = true end,
+		}, { __index = function() return function() end end })
+		local view = fake.modules["./rail"]()
+		local function draw(how, fields)
+			local row = { pane = 5, project = "app", title = "Task", state = "idle", provider = "", model = "", age = "", onMe = false }
+			for k, v in fields do row[k] = v end
+			view[how](ui, { title = "Session", agents = { row } })
+		end
+		draw("mount", {})
+		assert(text["agent5-state"] == "○" and text["agent5-pr"] == "")
+		table.clear(removed)
+		draw("update", { mark = "done" })
+		assert(text["agent5-state"] == "✓" and string.find(class["agent5-state"], "rail-done", 1, true))
+		assert(string.find(attr["agent5.title"], "Finished", 1, true), attr["agent5.title"])
+		draw("update", { mark = "failed" })
+		assert(text["agent5-state"] == "✗" and string.find(class["agent5-state"], "rail-failed", 1, true))
+		assert(string.find(attr["agent5.title"], "Failed", 1, true), attr["agent5.title"])
+		draw("update", { mark = "done", state = "working" })
+		assert(text["agent5-state"] == "●" and not string.find(attr["agent5.title"], "Finished", 1, true))
+		draw("update", { mark = "failed", state = "untracked" })
+		assert(text["agent5-state"] == "✗", "an untracked agent hid its mark")
+		draw("update", {})
+		assert(text["agent5-state"] == "○")
+		local function pr(state, checks)
+			return { pr = { number = 12, state = state, checks = checks, url = "https://github.com/a/b/pull/12", title = "Add it" } }
+		end
+		draw("update", pr("open", "pending"))
+		assert(text["agent5-pr"] == "#12 ◔" and string.find(class["agent5-pr"], "rail-dim", 1, true))
+		draw("update", pr("open", "failing"))
+		assert(text["agent5-pr"] == "#12 ✗" and string.find(class["agent5-pr"], "rail-failed", 1, true))
+		draw("update", pr("merged", "failing"))
+		assert(not string.find(class["agent5-pr"], "rail-failed", 1, true), "a merged PR looks failed")
+		assert(string.find(attr["agent5.title"], "merged", 1, true) and string.find(attr["agent5.title"], "Add it", 1, true))
+		draw("update", pr("draft", "failing"))
+		assert(string.find(class["agent5-pr"], "rail-failed", 1, true), "a failing draft looks fine")
+		draw("update", pr("open", nil))
+		assert(text["agent5-pr"] == "#12", text["agent5-pr"])
+		draw("update", {})
+		assert(text["agent5-pr"] == "" and not string.find(attr["agent5.title"], "#12", 1, true))
+		assert(not removed.groups, "rebuilt the list")
+	end)
+
+	check("the focused row's PR joins the session's links unless listed", function()
+		fresh()
+		local info = { pane = 1, title = "Session" }
+		local cx = fakeCx("w", "local", { info })
+		local url = "https://github.com/a/b/pull/12"
+		fake.kv.summary = {}
+		fake.kv.sidebarRows = { { pane = 1, folder = "app", title = "t", state = "idle",
+			pr = { number = 12, state = "open", url = url, title = "Add it" } } }
+		local card = { links = { { url = "https://example.com/doc", label = "doc" } } }
+		local r = { pane = 1, session = "a", card = card }
+		local m = railModel(cx, r, info)
+		assert(m.agents[1].pr.number == 12 and #m.links == 2 and m.links[1].url == url, tern.json.encode(m.links))
+		card.prs = { { number = 12, url = url .. "/", title = "Add it" } }
+		assert(#railModel(cx, r, info).links == 2, "the PR is listed twice")
+	end)
+
 	check("a title click cannot rename the replacement omp in the same pane", function()
 		fresh()
 		local pane = { pane = 1, title = "First", kind = "agent" }

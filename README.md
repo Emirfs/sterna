@@ -54,6 +54,10 @@ stays beside your terminal as you switch tabs.
   shows a green ✓ here and in the Agents list, until you open its tab or it
   works again. A red ✗ means its turn failed; an agent you typed into a shell
   pane always gets ✓.
+- **Check the pull request.** With the [GitHub CLI](https://cli.github.com)
+  signed in, a row shows its branch's pull request and checks, such as
+  `#123 ✓`. Focus the session to open the pull request from its links. The
+  state can be about two minutes old.
 - **Pick up the thread.** The upper half follows the focused pane. Check
   the Git branch, read the recap and open links from the conversation.
   In omp, hover over the title and click the sparkle to regenerate it

@@ -2928,7 +2928,7 @@ local function railAgents(cx: WindowCx, s: any, now: number)
 		end
 		table.insert(group.rows, {
 			pane = p.pane, title = title, folder = name, model = a.model or "", provider = a.provider or "",
-			summary = a.summary, mark = marked[tostring(p.pane)],
+			summary = a.summary, mark = marked[tostring(p.pane)], pr = a.pr,
 			state = if p.parked then "parked" else a.state, onMe = wait ~= nil and wait.on_me == true,
 			age = if not elapsed then "" elseif elapsed < 60 then "<1m" else age(elapsed),
 		})
@@ -2948,9 +2948,10 @@ local function railModel(cx: WindowCx, r: any, info: PaneInfo?)
 	local rows = railAgents(cx, s, os.time())
 	local m: any = { agents = rows, pane = r.pane, transparent = not s or s.sidebarTransparent ~= false,
 		colors = not s or s.sidebarColors ~= false, layout = common.store.get("sidebarLayout") }
+	local pr
 	for _, a in rows do
 		if a.pane == r.pane then
-			m.title, m.project = a.title, a.project
+			m.title, m.project, pr = a.title, a.project, a.pr
 			break
 		end
 	end
@@ -2981,6 +2982,17 @@ local function railModel(cx: WindowCx, r: any, info: PaneInfo?)
 				m.refresh = true
 				break
 			end
+		end
+	end
+	-- After the refresh button, which reads the card's links and not this one.
+	local own = if pr then railLinks({ prs = { pr } })[1] else nil
+	if own then
+		local listed = false
+		for _, link in m.links do
+			listed = listed or string.match(link.url, "^[^?#]*[^?#/]") == string.match(own.url, "^[^?#]*[^?#/]")
+		end
+		if not listed then
+			table.insert(m.links, 1, own)
 		end
 	end
 	m.status = r.progress or r.err or (if r.reading then "Reading session…" else nil)

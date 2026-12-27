@@ -6,6 +6,7 @@
 
 - In Tern, turn on **Show remaining quota** under **Sterna Settings → Usage** to see what's left in the Usage tab and widget bar.
 - The sidebar and Agents list mark agents that finished or failed in a tab you weren't viewing.
+- Sidebar and Agents rows show the pull request of the session's branch and its checks.
 - History searches whole omp, Claude Code, Codex and pi conversations and shows the matching text.
 
 ### Fixes

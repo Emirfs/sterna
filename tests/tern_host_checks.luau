@@ -13,6 +13,7 @@ do (function()
 		store.agents, store.agentsRaw, store.waitingAgents = nil, "", ""
 		store.summarySig, store.sidebarSig, store.sidebarDirty = "", nil, true
 		store.sidebarOpen = false
+		store.prs = { byCwd = {}, folders = {}, asked = {}, running = false, nextAt = 0, logged = "" }
 		store.helperSeq += 1
 		prefs.noteDetected({ detected = {} }, store.helperSeq)
 		store.detected, store.fetching, store.fetchQueued, store.usage = nil, false, nil, nil
@@ -130,6 +131,76 @@ do (function()
 		mine.ancestorPids = other.ancestorPids
 		scan({ mine, other })
 		assert(tern.json.encode(fake.kv.sidebarRows) == "[]" and not fake.kv.paneSessions["7"], "pane retained a foreign session")
+	end)
+
+	local function prAgent(pane: number, cwd: string): any
+		return { host = "tern", ternPane = pane, sessionId = "s" .. pane, state = "idle", cwd = cwd, stateChangedAt = 100 - pane }
+	end
+
+	check("pull requests are looked up only for an open sidebar, one run at a time", function()
+		fresh()
+		scan({ prAgent(1, "/src/a"), prAgent(2, "/src/b"), prAgent(3, "/src/a") })
+		assert(#fake.runsOf("sterna_prs.py") == 0, "a closed sidebar asked GitHub")
+		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = true } }
+		tick()
+		local runs = fake.runsOf("sterna_prs.py")
+		assert(#runs == 1)
+		local argv = runs[1].argv
+		assert(argv[#argv - 1] == "/src/a" and argv[#argv] == "/src/b" and string.find(argv[#argv - 2], "sterna_prs.py", 1, true),
+			"not each folder once")
+		scan({ prAgent(1, "/src/a"), prAgent(2, "/src/b"), prAgent(4, "/src/c") })
+		assert(#fake.runsOf("sterna_prs.py") == 1, "two runs at once")
+		fake.answer(runs[1], { stdout = fake.json({ prs = {}, at = 1 }) })
+		tick()
+		runs = fake.runsOf("sterna_prs.py")
+		assert(#runs == 2 and fake.has(runs[2].argv, "/src/c"), "a new folder waited for the next round")
+		fake.answer(runs[2], { stdout = fake.json({ prs = {}, at = 1 }) })
+		scan({ prAgent(1, "/src/a") })
+		assert(#fake.runsOf("sterna_prs.py") == 2, "asked again within two minutes")
+		store.prs.nextAt = 0
+		tick()
+		assert(#fake.runsOf("sterna_prs.py") == 3)
+		fake.answer(fake.runsOf("sterna_prs.py")[3], { stdout = fake.json({ prs = {}, at = 1 }) })
+		store.prs.nextAt = 0
+		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = false } }
+		tick()
+		assert(#fake.runsOf("sterna_prs.py") == 3, "a closed sidebar asked GitHub")
+	end)
+
+	check("a sidebar row carries its folder's pull request, and a change republishes", function()
+		fresh()
+		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = true } }
+		scan({ prAgent(1, "/src/a"), prAgent(2, "/src/b") })
+		local function answer(res: any)
+			store.prs.nextAt = 0
+			tick()
+			local runs = fake.runsOf("sterna_prs.py")
+			assert(not fake.answer(runs[#runs], res))
+		end
+		local function found(checks: any): any
+			return { stdout = fake.json({ at = 1, prs = {
+				["/src/a"] = { number = 7, state = "open", checks = checks, url = "https://github.com/o/r/pull/7", title = "Fix" },
+			} }) }
+		end
+		answer(found("pending"))
+		local row = fake.kv.sidebarRows[1]
+		assert(row.pr.number == 7 and row.pr.state == "open" and row.pr.checks == "pending" and row.pr.title == "Fix")
+		assert(row.pr.url == "https://github.com/o/r/pull/7" and fake.kv.sidebarRows[2].pr == nil)
+		local revision = fake.kv.sidebarRevision
+		answer(found("pending"))
+		assert(fake.kv.sidebarRevision == revision, "the same answer republished")
+		answer(found(fake.NULL))
+		assert(fake.kv.sidebarRevision ~= revision and fake.kv.sidebarRows[1].pr.checks == nil)
+		answer({ status = 1, stderr = "disk full" })
+		answer({ status = 1, stderr = "disk full" })
+		assert(fake.kv.sidebarRows[1].pr.number == 7, "a failure dropped the last answer")
+		local logged = 0
+		for _, line in fake.logs do
+			if string.find(line, "disk full", 1, true) then logged += 1 end
+		end
+		assert(logged == 1, "logged " .. logged .. " times")
+		answer({ stdout = fake.json({ prs = {}, at = 1 }) })
+		assert(fake.kv.sidebarRows[1].pr == nil)
 	end)
 
 	local function detect(ids: { string })

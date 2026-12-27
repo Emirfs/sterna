@@ -37,6 +37,7 @@ local ended = {
 	done = { "✓", "rail-done", "Finished" },
 	failed = { "✗", "rail-failed", "Failed" },
 }
+local checkGlyphs = { passing = " ✓", failing = " ✗", pending = " ◔" }
 
 local function samePr(a, b)
 	if not a or not b then
@@ -46,7 +47,7 @@ local function samePr(a, b)
 end
 
 local function drawRow(ui, a, selected, old, wasSelected, first)
-	local stateChanged = not old or a.state ~= old.state
+	local stateChanged = not old or a.state ~= old.state or a.mark ~= old.mark
 	local titleChanged = not old or a.title ~= old.title
 	local prChanged = not old or not samePr(a.pr, old.pr)
 	local hintChanged = stateChanged or titleChanged or prChanged or a.provider ~= old.provider
@@ -56,6 +57,8 @@ local function drawRow(ui, a, selected, old, wasSelected, first)
 		return
 	end
 
+	-- An untracked agent's own state is unknown, so its mark says more.
+	local mark = if states[a.state] and a.state ~= "untracked" then nil else ended[a.mark or ""]
 	local key = "agent" .. a.pane
 	local class = if selected then "rail-row rail-selected" else "rail-row"
 	if not old then
@@ -69,7 +72,7 @@ local function drawRow(ui, a, selected, old, wasSelected, first)
 		ui.classes(key, class)
 	end
 	if stateChanged then
-		local state = states[a.state] or idle
+		local state = mark or states[a.state] or idle
 		ui.text(key .. "-state", state[1])
 		ui.classes(key .. "-state", "rail-glyph " .. state[2])
 	end
@@ -90,7 +93,7 @@ local function drawRow(ui, a, selected, old, wasSelected, first)
 		ui.text(key .. "-age", a.age)
 	end
 	if hintChanged then
-		local info = a.state .. (if a.onMe then " · On you" else "")
+		local info = (if mark then mark[3] else a.state) .. (if a.onMe then " · On you" else "")
 		if a.provider ~= "" then
 			info ..= " · " .. a.provider
 		end

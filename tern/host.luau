@@ -479,6 +479,15 @@ local store = {
 	sidebarSig = nil :: string?,
 	sidebarOpen = false,
 	sidebarDirty = true,
+	-- The pull request of each sidebar folder's branch (sterna_prs.py), advisory.
+	prs = {
+		byCwd = {} :: { [string]: any },
+		folders = {} :: { string }, -- the published rows', most recent first
+		asked = {} :: { [string]: boolean }, -- the last run's folders
+		running = false,
+		nextAt = 0, -- os.clock()
+		logged = "",
+	},
 	openSig = "",
 	lastGoto = nil :: any,
 	waiting = nil :: any, -- the CLI's last view
@@ -1598,6 +1607,8 @@ function store:sidebarRows(open: boolean): { any }
 				if prompt ~= "" and prompt ~= title then row.summary = "Last prompt: " .. clip(prompt, 300) end
 			end
 		end
+		local pr = self.prs.byCwd[row.cwd]
+		if pr then row.pr = table.clone(pr) end
 		table.insert(agentRows, row)
 	end
 	table.sort(agentRows, function(a, b)
@@ -1617,8 +1628,64 @@ function store:publishSidebar(open: boolean)
 		tern.kv.set("sidebarRevision", revision + 1)
 		self.sidebarSig = sig
 	end
+	local folders, listed = {}, {}
+	for _, row in rows do
+		-- The helper's MAX_FOLDERS; also keeps the argv within Windows' limit.
+		if row.cwd ~= "" and not listed[row.cwd] and #folders < 64 then
+			listed[row.cwd] = true
+			table.insert(folders, row.cwd)
+		end
+	end
+	self.prs.folders = folders
 	self.sidebarOpen = open
 	self.sidebarDirty = false
+end
+
+-- Looks the pull requests of the open sidebar's folders up in the background,
+-- and those of an open Agents list that shows them (`listing`): every two
+-- minutes, sooner when a folder joins. The helper caches its answers.
+function store:refreshPrs(listing: boolean)
+	local prs = self.prs
+	if not (self.sidebarOpen or listing) or prs.running then return end
+	local folders = if self.sidebarOpen then table.clone(prs.folders) else {}
+	for _, a in (if listing then liveAgents() else {}) do
+		local cwd = str(a.cwd)
+		if cwd ~= "" and #folders < 64 and not table.find(folders, cwd) then
+			table.insert(folders, cwd)
+		end
+	end
+	if #folders == 0 then return end
+	local due = os.clock() >= prs.nextAt
+	for _, folder in folders do
+		due = due or not prs.asked[folder]
+	end
+	if not due then return end
+	prs.running, prs.asked = true, {}
+	for _, folder in folders do
+		prs.asked[folder] = true
+	end
+	python("sterna_prs.py", folders, 180000, function(res)
+		-- From the end of the run: the helper's cache has expired by the next one.
+		prs.running, prs.nextAt = false, os.clock() + 120
+		local ok, data = pcall(tern.json.decode, res.stdout)
+		local answered = res.status == 0 and ok and type(data) == "table" and type(data.prs) == "table"
+		local problem = firstLine(res.stderr)
+		if problem == "" and not answered then problem = "no answer" end
+		if problem ~= "" and problem ~= prs.logged then
+			prs.logged = problem
+			tern.log.warn("sterna: pull requests:", problem)
+		end
+		if not answered then return end
+		prs.byCwd = {}
+		for folder, pr in data.prs do
+			prs.byCwd[folder] = {
+				number = pr.number, state = pr.state, checks = val(pr.checks), url = pr.url, title = clip(pr.title, 200),
+			}
+		end
+		self.sidebarDirty = true
+		self:publishSidebar(self.sidebarOpen)
+		if listing then renderAll() end
+	end)
 end
 
 -- Also the line every waits surface shows while the waits may be out of date
@@ -2491,6 +2558,11 @@ local function tick()
 			end
 		end
 		store:publishSidebar(sidebar)
+		local listing = false
+		for _, b in (if setting("listPr") then blocks else {}) do
+			listing = listing or b.tab == "agents"
+		end
+		store:refreshPrs(listing)
 		local states: { [number]: string } = {}
 		local parts = {}
 		for pane in store.livePanes do
