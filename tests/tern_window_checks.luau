@@ -111,6 +111,152 @@ do (function()
 		rail = nil
 	end)
 
+	check("a background agent's finish marks its row until its tab is shown or it goes on", function()
+		fresh()
+		local cx = fakeCx("w", "local", {
+			{ pane = 1, tab = 1, title = "Front" }, { pane = 2, tab = 2, title = "Back" }, { pane = 3, tab = 1, title = "Beside" },
+		})
+		local focused = 1
+		function cx.session.focused() return focused end
+		fake.kv.summary = {}
+		fake.kv.sidebarRows = {}
+		for pane = 1, 3 do
+			table.insert(fake.kv.sidebarRows, { pane = pane, folder = "app", title = "t", state = "idle" })
+		end
+		fake.mounts.rail = {}
+		rail = {}
+		refreshRail(cx)
+		-- What the sidebar shows right after the event, with no poll in between.
+		local function mark(pane)
+			for _, row in fake.mounts.rail.model.agents do
+				if row.pane == pane then return row.mark end
+			end
+			error("no row for pane " .. pane)
+		end
+		local function finish(pane, result)
+			fake.handlers.agent_finished({ pane = pane, result = result }, cx)
+		end
+		finish(1, "done")
+		finish(3, "failed")
+		assert(mark(1) == nil and mark(3) == nil, "marked a pane of the shown tab")
+		finish(2, "failed")
+		assert(mark(2) == "failed", "mark: " .. tostring(mark(2)))
+		finish(2, "done")
+		assert(mark(2) == "done", "mark: " .. tostring(mark(2)))
+		assert(fake.modules["./marks"]().all(cx)["2"] == "done", "a reload lost the mark")
+		for _, state in { "working", "waiting_input" } do
+			finish(2, "done")
+			fake.handlers.agent_state({ pane = 2, old = "idle", new = state }, cx)
+			assert(mark(2) == nil, state .. " left the mark")
+		end
+		for _, result in { "exited", "closed" } do
+			finish(2, "done")
+			finish(2, result)
+			assert(mark(2) == nil, result .. " left the mark")
+		end
+		-- An agent that doesn't report its turn's result sends only the state.
+		fake.handlers.agent_state({ pane = 2, old = "working", new = "idle" }, cx)
+		assert(mark(2) == "done", "a finish without agent_finished made no mark")
+		fake.handlers.agent_state({ pane = 1, old = "working", new = "idle" }, cx)
+		assert(mark(1) == nil, "marked a pane of the shown tab")
+		finish(2, "failed")
+		fake.handlers.agent_state({ pane = 2, old = "working", new = "idle" }, cx)
+		assert(mark(2) == "failed", "the state change hid the failure")
+		finish(2, "done")
+		fake.handlers.agent_state({ pane = 2, old = "working", new = "idle" }, cx)
+		assert(mark(2) == "done", "the turn's own end cleared the mark")
+		focused = 2
+		fake.handlers.focus({ pane = 2, tab = 2 }, cx)
+		assert(mark(2) == nil, "showing the tab left the mark")
+		rail = nil
+	end)
+
+	check("an agent in a shell pane is marked from its row's states, an agent block never is", function()
+		fresh()
+		marks.forget()
+		local cx = fakeCx("w", "local", {
+			{ pane = 1, tab = 1, title = "Front" }, { pane = 2, tab = 2, title = "Shell" },
+			{ pane = 3, tab = 1, title = "Beside" }, { pane = 4, tab = 2, title = "Block", kind = "agent" },
+		})
+		function cx.session.focused() return 1 end
+		cx.agents = { list = function() return { { pane = 4, state = "idle" } } end }
+		fake.mounts.rail = {}
+		rail = {}
+		-- The host publishes `state` for every row; the marks the sidebar then shows.
+		local function publish(state, key: string?)
+			fake.kv.summary = {}
+			fake.kv.sidebarRows = {}
+			for pane = 2, 4 do
+				table.insert(fake.kv.sidebarRows, { pane = pane, folder = "app", title = "t", state = state, key = key or "a" })
+			end
+			fake.kv.sidebarRevision = (fake.kv.sidebarRevision or 0) + 1
+			refreshRail(cx)
+			local shown = {}
+			for _, row in fake.mounts.rail.model.agents do
+				shown[row.pane] = row.mark
+			end
+			return shown
+		end
+		assert(next(publish("idle")) == nil, "marked at first sight")
+		publish("working")
+		local shown = publish("idle")
+		assert(shown[2] == "done", "no mark for the shell agent in another tab")
+		assert(shown[3] == nil, "marked a pane of the shown tab")
+		assert(shown[4] == nil, "marked an agent block from its row")
+		assert(publish("idle")[2] == "done", "unchanged rows lost the mark")
+		assert(publish("working")[2] == nil, "working left the mark")
+		-- Without a summary the rows aren't followed: the turn may have ended any time.
+		fake.kv.summary = nil
+		refreshRail(cx)
+		assert(publish("idle")[2] == nil, "marked from the first rows after a gap")
+		publish("working")
+		assert(publish("idle")[2] == "done")
+		assert(publish("blocked")[2] == nil, "blocked left the mark")
+		publish("working")
+		assert(publish("idle", "b")[2] == nil, "another session in the pane got the last one's mark")
+		publish("working", "b")
+		assert(publish("idle", "b")[2] == "done")
+		assert(publish("idle", "c")[2] == nil, "the mark outlived its session")
+		-- With the sidebar closed the Agents list still needs the mark.
+		rail = nil
+		for _, state in { "working", "idle" } do
+			for _, row in fake.kv.sidebarRows do row.state = state end
+			fake.kv.sidebarRevision += 1
+			refreshRail(cx)
+		end
+		assert(marks.all(cx)["2"] == "done", "no mark with the sidebar closed")
+		rail = nil
+	end)
+
+	check("marks of closed panes go, and windows don't touch each other's", function()
+		fresh()
+		local cx = fakeCx("w", "local", { { pane = 1, tab = 1 }, { pane = 2, tab = 2 }, { pane = 4, parked = true } })
+		function cx.session.focused() return 1 end
+		local other = fakeCx("other", "local", { { pane = 7, tab = 5 }, { pane = 8, tab = 6 } })
+		function other.session.focused() return 7 end
+		fake.win["finishedMarks:w"] = { ["2"] = "done", ["4"] = "done", ["9"] = "done" }
+		refreshRail(cx)
+		local left = marks.all(cx)
+		assert(left["2"] and left["4"] and not left["9"], tern.json.encode(left))
+		refreshRail(fakeCx("w", "remote", {}))
+		assert(marks.all(cx)["2"], "a window on a remote host pruned a local pane")
+		-- The other window saves while this one is between its read and its write.
+		local set, raced = tern.fs.write, false
+		function tern.fs.write(path, text)
+			if not raced then
+				raced = true
+				marks.finished(other, 8, "failed")
+			end
+			return set(path, text)
+		end
+		local ok, err = pcall(marks.finished, cx, 2, "failed")
+		tern.fs.write = set
+		assert(ok, err)
+		assert(raced and marks.all(cx)["2"] == "failed" and marks.all(other)["8"] == "failed", "one window's mark was lost")
+		fake.handlers.pane_closed({ pane = 2 }, cx)
+		assert(not marks.all(cx)["2"] and marks.all(other)["8"], "pane_closed: " .. tern.json.encode(marks.all(cx)))
+	end)
+
 	check("a title click cannot rename the replacement omp in the same pane", function()
 		fresh()
 		local pane = { pane = 1, title = "First", kind = "agent" }

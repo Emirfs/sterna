@@ -525,6 +525,8 @@ local store = {
 	-- published it, else open (tick, from window.luau's publishPanes).
 	paneStates = {} :: { [number]: string },
 	paneStatesSig = "",
+	-- Pane id as a string -> "done" or "failed": what the live windows mark (tick).
+	marks = {} :: { [string]: string },
 	-- Panes last published parked, kept while no window says (open): one that
 	-- shows as running next was unparked, which ends a snooze early (tick).
 	parkedSeen = {} :: { [number]: boolean },
@@ -2481,6 +2483,11 @@ local function tick()
 				for _, p in (if type(w.parked) == "table" then w.parked else {}) do
 					shown[p] = "parked"
 				end
+				-- The Agents list shows what this window's sidebar marks (marks.luau).
+				local own = if next(blocks) then common.store.get("finishedMarks:" .. tostring(key)) else nil
+				for pane, mark in (if type(own) == "table" then own else {}) do
+					marked[pane] = mark
+				end
 			end
 		end
 		store:publishSidebar(sidebar)
@@ -2516,6 +2523,17 @@ local function tick()
 			store.parkedSeen = parked
 			store.paneStatesSig = sig
 			store.paneStates = states
+			renderAll()
+		end
+		local same = true
+		for pane, mark in marked do
+			same = same and store.marks[pane] == mark
+		end
+		for pane in store.marks do
+			same = same and marked[pane] ~= nil
+		end
+		if not same then
+			store.marks = marked
 			renderAll()
 		end
 		local now = os.time()
@@ -3013,6 +3031,13 @@ local function stateGlyph(r: any, focused: boolean, now: number): Span
 		return ui.span(if focused then "◉" else "●", "success")
 	elseif s == "blocked" then
 		return ui.span(if focused then "◈" else "◆", "error")
+	end
+	local pane = store:agentPane(r)
+	local mark = if pane then store.marks[tostring(pane)] else nil
+	if mark == "failed" then
+		return ui.span("✗", "error")
+	elseif mark == "done" then
+		return ui.span("✓", "success")
 	elseif s == "untracked" then
 		return ui.span(if focused then "◉" else "●", "info")
 	end

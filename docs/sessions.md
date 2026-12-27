@@ -57,7 +57,8 @@ eye switch in Plasma, does the same.
 
 - **Live sessions,** grouped by project folder, newest first, with model,
   terminal and time in the current state. Working is a pulsing green dot,
-  blocked on your input a red diamond, idle a grey ring.
+  blocked on your input a red diamond, idle a grey ring. In Tern, ✓ or ✗
+  marks an agent that finished or failed in a tab you haven't opened since.
 - **Peek** at the last eight turns, laid out like a chat, and the agent's
   latest recap (omp and Claude Code write them). An
   [omp-stretch](https://github.com/materemias/omp-stretch) reply shows as its

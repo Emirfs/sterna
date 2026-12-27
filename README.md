@@ -50,6 +50,10 @@ stays beside your terminal as you switch tabs.
   project. The project you last worked in comes first, with its most recent
   session at the top. Click a project to fold it. Hover over a session for
   its recap or last prompt, then click the row to focus its pane.
+- **See what finished.** An agent that finishes in a tab you aren't viewing
+  shows a green ✓ here and in the Agents list, until you open its tab or it
+  works again. A red ✗ means its turn failed; an agent you typed into a shell
+  pane always gets ✓.
 - **Pick up the thread.** The upper half follows the focused pane. Check
   the Git branch, read the recap and open links from the conversation.
   In omp, hover over the title and click the sparkle to regenerate it

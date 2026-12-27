@@ -21,6 +21,7 @@
 -- daemon. Layout work therefore goes through the window API only.
 
 local common = require("./common")
+local marks = require("./marks")
 local val, epoch, firstLine = common.val, common.epoch, common.firstLine
 local KIND = "sterna.dashboard"
 local CANVAS_KIND = "tern.canvas"
@@ -2236,13 +2237,6 @@ local function publishPanes(cx: WindowCx)
 	common.store.set("waitingPanes", out)
 end
 
-tern.on("agent_state", function(ev: AgentStateEvent, _cx: WindowCx)
-	local entry = if ev.new == "waiting_input" then waitingEntry(ev.pane) else nil
-	if entry and entry.session then
-		waitingSend("agent event", { "event", "--type", "waiting_input", "--session", entry.session })
-	end
-end)
-
 -- Waiting: setting aside --------------------------------------------------------------
 
 type SetAside = { pane: number, cwd: string?, note: string, waitingFor: string, label: string }
@@ -2647,7 +2641,7 @@ tern.command({ id = "install_omp_extension", title = "Sterna: Install omp extens
 	end)
 end })
 
-tern.on("pane_closed", function(ev, _cx)
+tern.on("pane_closed", function(ev, cx)
 	local o = opened
 	if o and ev.pane == o.pane then
 		o.placing = false
@@ -2661,6 +2655,9 @@ tern.on("pane_closed", function(ev, _cx)
 	local entry = waitingEntry(ev.pane)
 	if entry and entry.record then
 		waitingSend("pane event", withDaemon({ "event", "--type", "pane_closed", "--pane", tostring(ev.pane) }))
+	end
+	if onLocalHost(cx) then
+		marks.clear(cx, ev.pane)
 	end
 end)
 
@@ -2908,6 +2905,7 @@ local function railAgents(cx: WindowCx, s: any, now: number)
 	local here = {}
 	for _, p in cx.session:panes() do here[p.pane] = p end
 	local waits = if s.waiting then s.waiting.panes else nil
+	local marked = marks.all(cx)
 	for _, a in tern.kv.get("sidebarRows") or {} do
 		local p = here[a.pane]
 		if not p then continue end
@@ -2930,7 +2928,7 @@ local function railAgents(cx: WindowCx, s: any, now: number)
 		end
 		table.insert(group.rows, {
 			pane = p.pane, title = title, folder = name, model = a.model or "", provider = a.provider or "",
-			summary = a.summary,
+			summary = a.summary, mark = marked[tostring(p.pane)],
 			state = if p.parked then "parked" else a.state, onMe = wait ~= nil and wait.on_me == true,
 			age = if not elapsed then "" elseif elapsed < 60 then "<1m" else age(elapsed),
 		})
@@ -3086,6 +3084,11 @@ local function readRail(r: any, full: boolean)
 end
 
 local function refreshRail(cx: WindowCx)
+	if onLocalHost(cx) then
+		marks.sweep(cx)
+	end
+	-- With the sidebar closed too: the dashboard's Agents list shows the marks as well.
+	marks.watch(cx, if onLocalHost(cx) and summary() then tern.kv.get("sidebarRevision") else nil)
 	if not rail then
 		return
 	end
@@ -3101,10 +3104,10 @@ local function refreshRail(cx: WindowCx)
 		local revision = tern.kv.get("sidebarRevision")
 		if r.sig == sig and r.gitAt and now - r.gitAt < CARD_LOCAL_S
 			and r.revision == revision and r.minute == now // 60
-			and r.summary == summarySig and r.title == info.title and r.model then
+			and r.summary == summarySig and r.title == info.title and r.marks == marks.revision and r.model then
 			return
 		end
-		r.summary, r.title = summarySig, info.title
+		r.summary, r.title, r.marks = summarySig, info.title, marks.revision
 		r.revision, r.minute = revision, now // 60
 		if not r.reading and (r.sig ~= sig or now - r.cachedAt >= CARD_LOCAL_S) then
 			if r.sig ~= sig then
@@ -3153,6 +3156,31 @@ tern.on("focus", function(ev, cx)
 		afterRestore(cx, function(cx2)
 			openCard(cx2, ev.pane)
 		end)
+	end
+end)
+
+tern.on("agent_finished", function(ev: AgentFinishedEvent, cx: WindowCx)
+	if onLocalHost(cx) then
+		marks.finished(cx, ev.pane, ev.result)
+		refreshRail(cx)
+	end
+end)
+
+tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
+	local entry = if ev.new == "waiting_input" then waitingEntry(ev.pane) else nil
+	if entry and entry.session then
+		waitingSend("agent event", { "event", "--type", "waiting_input", "--session", entry.session })
+	end
+	if not onLocalHost(cx) then
+		return
+	end
+	if ev.new == "working" or ev.new == "waiting_input" then
+		marks.clear(cx, ev.pane)
+		refreshRail(cx)
+	elseif ev.new == "idle" and ev.old == "working" and not marks.all(cx)[tostring(ev.pane)] then
+		-- `agent_finished` comes first, but only from agents that report their turn's result.
+		marks.finished(cx, ev.pane, "done")
+		refreshRail(cx)
 	end
 end)
 

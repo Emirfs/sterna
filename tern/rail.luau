@@ -32,11 +32,24 @@ local states = {
 	parked = { "Ⅱ", "rail-dim" },
 }
 local idle = { "○", "rail-dim" }
+-- How an idle agent's last turn ended, until its tab is shown. The third is the hint's word.
+local ended = {
+	done = { "✓", "rail-done", "Finished" },
+	failed = { "✗", "rail-failed", "Failed" },
+}
+
+local function samePr(a, b)
+	if not a or not b then
+		return a == b
+	end
+	return a.number == b.number and a.state == b.state and a.checks == b.checks and a.title == b.title
+end
 
 local function drawRow(ui, a, selected, old, wasSelected, first)
 	local stateChanged = not old or a.state ~= old.state
 	local titleChanged = not old or a.title ~= old.title
-	local hintChanged = stateChanged or titleChanged or a.provider ~= old.provider
+	local prChanged = not old or not samePr(a.pr, old.pr)
+	local hintChanged = stateChanged or titleChanged or prChanged or a.provider ~= old.provider
 		or a.summary ~= old.summary or a.model ~= old.model or a.onMe ~= old.onMe
 	local ageChanged = not old or a.age ~= old.age
 	if not hintChanged and not ageChanged and selected == wasSelected then
@@ -50,6 +63,7 @@ local function drawRow(ui, a, selected, old, wasSelected, first)
 		ui.el(key .. "-state", key, "div")
 		element(ui, key .. "-title", key, "rail-grow rail-clip")
 		element(ui, key .. "-attention", key, "rail-attention")
+		ui.el(key .. "-pr", key, "div")
 		element(ui, key .. "-age", key, "rail-dim")
 	elseif selected ~= wasSelected then
 		ui.classes(key, class)
@@ -66,6 +80,12 @@ local function drawRow(ui, a, selected, old, wasSelected, first)
 		ui.classes(key .. "-attention", if a.onMe then "rail-attention rail-on-me" else "rail-attention")
 		ui.text(key .. "-attention", if a.onMe then "On you" else "")
 	end
+	if prChanged then
+		local pr = a.pr
+		ui.classes(key .. "-pr", if pr and (pr.state == "open" or pr.state == "draft") and pr.checks == "failing"
+			then "rail-pr rail-failed" else "rail-pr rail-dim")
+		ui.text(key .. "-pr", if pr then "#" .. pr.number .. (checkGlyphs[pr.checks or ""] or "") else "")
+	end
 	if ageChanged then
 		ui.text(key .. "-age", a.age)
 	end
@@ -78,6 +98,10 @@ local function drawRow(ui, a, selected, old, wasSelected, first)
 			info ..= " · " .. a.model
 		end
 		local hint = a.title .. "\n" .. info
+		if a.pr then
+			hint ..= "\nPR #" .. a.pr.number .. " · " .. a.pr.state
+				.. (if a.pr.checks then " · checks " .. a.pr.checks else "") .. "\n" .. a.pr.title
+		end
 		if a.summary then hint ..= "\n\n" .. a.summary end
 		ui.attr(key, "title", hint)
 	end
