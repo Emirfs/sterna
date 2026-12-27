@@ -130,7 +130,8 @@ is still working, choose **Close when done** to close the pane once it's safe.
 [Set sessions aside](docs/waiting.md) explains every use case, what each wait
 watches, what happens when one fires, Seen, Stop and Snooze, when a session is
 safe to close, and every keyboard shortcut. [Session lifecycle](docs/session-lifecycle.md)
-is the technical reference.
+is the technical reference. [Invariants](docs/invariants.md) lists the rules
+to keep when you change the code.
 
 ### Usage
 

@@ -18,6 +18,10 @@
 - Waiting resumes, Close when done and the sidebar layout stay saved while agents update.
 - After `/tree` in omp or pi, the peek, last prompt and search follow the branch you continue.
 
+### Docs
+
+- An invariants page lists the rules to keep when you change Sterna's code.
+
 ## 2.1.0 (2026-12-24)
 
 ### New: session sidebar
