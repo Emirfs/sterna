@@ -95,6 +95,28 @@ def reply_preview(text: str) -> str:
     return short_forms(text)
 
 
+def full_text(text: str) -> str:
+    """A reply's words for a search: both forms of every stretch, where
+    omp-stretch is installed, without the markup."""
+    if "{{" not in text or not _omp_stretch_installed():
+        return text
+    return _spread(_parse(text))
+
+
+def _spread(parts: list) -> str:
+    out = []
+    for part in parts:
+        if isinstance(part, str):
+            out.append(part)
+        elif not part.long:
+            out.append(_draw([part]))
+        else:
+            long = _spread(part.long)
+            # The long form mostly repeats the short one.
+            out.append(long if part.short in long else f"{part.short} {long}")
+    return "".join(out)
+
+
 @functools.cache
 def _omp_stretch_installed() -> bool:
     import sterna_companions  # Imported here, so only a reply with braces pays for it.

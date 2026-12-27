@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 from urllib.parse import unquote
 
+import history_search
 import omp_sessions
 import state_paths
 import stretch_text
@@ -741,8 +742,9 @@ def _parse_record(provider: str, state: dict, rec: dict) -> None:
         if t in ("session_meta", "turn_context"):
             state["model"] = _record_model(rec, payload) or state["model"]
         if t == "session_meta":
-            state["sessionId"] = _session_id(payload.get("id")) or state["sessionId"]
-            state["cwd"] = _text(payload.get("cwd"))[:4096] or state["cwd"]
+            # A fork repeats its parent's after its own.
+            state["sessionId"] = state["sessionId"] or _session_id(payload.get("id"))
+            state["cwd"] = state["cwd"] or _text(payload.get("cwd"))[:4096]
         elif t == "event_msg":
             event = payload.get("type")
             if event in ("task_started", "user_message", "task_complete"):
@@ -1091,12 +1093,17 @@ def _claude_info(pid: int) -> dict:
     return info
 
 
-def _codex_home(pid: int) -> str:
-    """The CODEX_HOME a codex process runs with; ~/.codex by default."""
-    home = _environ_value(pid, "CODEX_HOME").rstrip("/" + os.sep)
+def _codex_home_path(value: str) -> str:
+    """The folder a CODEX_HOME value names; ~/.codex by default."""
+    home = value.rstrip("/" + os.sep)
     if state_paths.WINDOWS and home.endswith(":"):
         home += "\\"  # a drive root such as C:\
     return home if os.path.isabs(home) else str(Path.home() / ".codex")
+
+
+def _codex_home(pid: int) -> str:
+    """The CODEX_HOME a codex process runs with."""
+    return _codex_home_path(_environ_value(pid, "CODEX_HOME"))
 
 
 def _codex_thread_name(home: str, session_id: str) -> str:
@@ -2745,6 +2752,82 @@ def _live_claude_sessions() -> tuple[set[str], set[str]]:
     return held, unresolved
 
 
+def _own_codex_home() -> str:
+    """The CODEX_HOME this helper runs with."""
+    return _codex_home_path(os.environ.get("CODEX_HOME", ""))
+
+
+_CODEX_ROLLOUT = re.compile(r"rollout-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d)-(.+)\.jsonl")
+
+
+def _codex_rollouts() -> dict[str, str]:
+    """Map Codex session ids to their transcript paths."""
+    return {
+        match[2]: str(path)
+        for path in Path(_own_codex_home(), "sessions").glob("*/*/*/rollout-*.jsonl")
+        if (match := _CODEX_ROLLOUT.fullmatch(path.name))
+    }
+
+
+def _codex_sessions() -> dict[str, tuple[int, str]]:
+    """Session id → (start in ms, the thread name Codex shows) for every
+    transcript. Runs of `codex exec` and subagents are told apart by what
+    the transcript says, once the search index reads it."""
+    names: dict[str, str] = {}
+    try:
+        with open(Path(_own_codex_home(), "session_index.jsonl"), encoding="utf-8", errors="replace") as index:
+            for line in index:
+                try:
+                    entry = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    names[entry["id"]] = _text(entry.get("thread_name")).strip()[:200] or names.get(entry["id"], "")
+    except OSError:
+        pass
+    sessions = {}
+    for sid, path in _codex_rollouts().items():
+        started = _CODEX_ROLLOUT.fullmatch(os.path.basename(path))
+        try:
+            # Codex names the file in local time.
+            at = int(time.mktime(time.strptime(started[1], "%Y-%m-%dT%H-%M-%S")) * 1000)
+        except (ValueError, OverflowError):
+            at = 0
+        sessions[sid] = at, names.get(sid, "")
+    return sessions
+
+
+def _pi_rollouts() -> dict[str, str]:
+    return _rollouts("pi").all()
+
+
+def _pi_sessions() -> dict[str, tuple[int, str]]:
+    """Session id → (start in ms, "") for every pi transcript. pi keeps no
+    prompt history and doesn't mark the transcripts of `pi -p`."""
+    return {sid: (_rollout_name_ms(Path(path)) or 0, "") for sid, path in _pi_rollouts().items()}
+
+
+def _live_info_sessions(provider: str) -> tuple[set[str], set[str]]:
+    """`_live_omp_sessions` for providers whose processes `_INFO_FN` identifies."""
+    held: set[str] = set()
+    unresolved: set[str] = set()
+    for services in (False, True):
+        for pid in _pgrep(provider, services=services):
+            if provider == "codex":
+                # An app server holds every thread a TUI has open.
+                for path in _held_rollouts(pid, _codex_home(pid) + "/sessions/"):
+                    if match := _CODEX_ROLLOUT.fullmatch(os.path.basename(path)):
+                        held.add(match[2])
+                if services:
+                    continue
+            info = _INFO_FN[provider](pid)
+            if info["identityExact"]:
+                held.add(info["sessionId"])
+            elif not services and (cwd := _cwd_of(pid)):
+                unresolved.add(cwd)
+    return held, unresolved
+
+
 class _BackfillSource(NamedTuple):
     sessions: Callable[[], dict[str, tuple[int, str]]]
     rollouts: Callable[[], dict[str, str]]
@@ -2758,6 +2841,18 @@ _BACKFILL_SOURCES = {
         _claude_prompt_sessions, _claude_rollouts, "claude", _live_claude_sessions,
     ),
     "omp": _BackfillSource(_omp_prompt_sessions, _omp_rollouts, "pi", _live_omp_sessions),
+}
+
+# What History's search covers: those, and providers whose prompt history
+# can't tell backfill which transcripts were interactive.
+_SEARCH_SOURCES = {
+    **_BACKFILL_SOURCES,
+    "codex": _BackfillSource(
+        _codex_sessions, _codex_rollouts, "codex", functools.partial(_live_info_sessions, "codex"),
+    ),
+    "pi": _BackfillSource(
+        _pi_sessions, _pi_rollouts, "pi", functools.partial(_live_info_sessions, "pi"),
+    ),
 }
 
 
@@ -2847,6 +2942,9 @@ def _disk_record(
         return None
     recent = _history_turns(info["recent"])
     state_name = info["state"]
+    codex_home = _own_codex_home() if provider == "codex" else ""
+    if codex_home == str(Path.home() / ".codex"):
+        codex_home = ""
     return _history_record({
         "provider": provider,
         "sessionId": sid,
@@ -2857,7 +2955,8 @@ def _disk_record(
         "lastState": state_name if state_name in ("working", "blocked", "idle") else "idle",
         "lastSeenAt": max([prompt_ms, *(turn.get("ts", 0) for turn in recent)]),
         "model": info["model"],
-        "resumeCommand": _resume_command(provider, sid, cwd, True),
+        "resumeCommand": _resume_command(provider, sid, cwd, True, codex_home),
+        "codexHome": codex_home,
         "closedBy": "exit",
         "recent": recent,
         "recap": info["recap"],
@@ -2879,42 +2978,72 @@ def _skim_line(provider: str, state: dict, raw: bytes) -> None:
         pass
 
 
+def _switches_branch(lines: list[bytes]) -> bool:
+    """Whether an entry among these pi or omp lines continues another one
+    than the entry before it, as after `/tree`."""
+    leaf = None
+    for raw in lines:
+        rec = _json_record(raw)
+        link = _tree_link(rec) if rec is not None else None
+        if not link:
+            continue
+        entry_id, parent, selected = link
+        if leaf is not None and (selected != leaf if selected != entry_id else parent != leaf):
+            return True
+        leaf = selected
+    return False
+
+
 def _skim_transcript(path: str, provider: str) -> dict | None:
     """`_transcript_info` from a transcript's first and last `_SKIM_BYTES`
-    only, so a search through thousands stays cheap, plus `firstPrompt`, the
-    earliest prompt in its head. A file up to twice that is read whole. None
-    when it can't be read."""
+    only, so listing many stays cheap. A file up to twice that is read whole.
+    Of a pi or omp one the end grows until it holds a prompt, as the start may
+    be of a branch since left; one whose end switches branch is read whole.
+    None when it can't be read."""
     try:
         with open(path, "rb") as source:
             size = os.fstat(source.fileno()).st_size
             whole = size <= 2 * _SKIM_BYTES
             head_data = source.read(size if whole else _SKIM_BYTES)
-            tail_data = b""
-            if not whole:
-                source.seek(size - _SKIM_BYTES)
-                tail_data = source.read()
+            if not whole and b"\n" not in head_data:
+                # Codex's first line, which names the session, holds its instructions too.
+                head_data += source.readline()
+            # Whole lines only: each end may cut one.
+            head_lines = head_data.split(b"\n")[:-1]
+            head, tail = _parser_state(), _parser_state()
+            for raw in head_lines:
+                _skim_line(provider, head, raw)
+            switched = whole and provider == "pi" and _switches_branch(head_lines)
+            span = 0 if whole else _SKIM_BYTES
+            while span and not switched:
+                source.seek(size - span)
+                tail_lines = source.read(span).split(b"\n")[1:-1]
+                tail = _parser_state()
+                for raw in tail_lines:
+                    _skim_line(provider, tail, raw)
+                if provider != "pi":
+                    break
+                switched = _switches_branch(tail_lines)
+                if tail["last_real"] or tail["last_any"]:
+                    break
+                span *= 4
+                switched = switched or span >= size
+            if switched:
+                head = tail = _branch_state(source, size)
     except OSError:
         return None
-    head, first, first_any = _parser_state(), "", ""
-    # Whole lines only: each end may cut one.
-    for raw in head_data.split(b"\n")[:-1]:
-        _skim_line(provider, head, raw)
-        first, first_any = first or head["last_real"], first_any or head["last_any"]
-    tail = _parser_state()
-    for raw in tail_data.split(b"\n")[1:-1]:
-        _skim_line(provider, tail, raw)
     # A tail inside one line longer than the skim says nothing: the head stands in.
     if tail == _parser_state():
         tail = head
     return {
-        "sessionId": tail["sessionId"] or head["sessionId"],
+        # A Codex fork's parent, which it names after itself, may be all the tail names.
+        "sessionId": (head["sessionId"] if provider == "codex" else "") or tail["sessionId"] or head["sessionId"],
         "cwd": head["cwd"] or tail["cwd"],
         "windowTitle": tail["windowTitle"] or head["windowTitle"],
         "model": tail["model"] or head["model"],
         "state": tail["state"],
         "recap": tail["recap"], "recapStale": tail["recap_stale"],
         "lastPrompt": tail["last_real"] or tail["last_any"] or head["last_real"] or head["last_any"],
-        "firstPrompt": first or first_any,
         "recent": _peek_finalize(tail["peek"]),
     }
 
@@ -2923,105 +3052,72 @@ def _runs_now(live: dict, provider: str, sid: str, cwd: str) -> bool:
     """Whether a process may still run session `sid` in `cwd`: one names it,
     or one in its folder names none. `live` keeps each source's answer."""
     if provider not in live:
-        held, unresolved = _BACKFILL_SOURCES[provider].live()
+        held, unresolved = _SEARCH_SOURCES[provider].live()
         # Windows spells one folder in several cases and slashes.
         live[provider] = held, {os.path.normcase(c) for c in unresolved}
     return sid in live[provider][0] or os.path.normcase(cwd) in live[provider][1]
 
 
 SEARCH_RESULTS = 50
-# What a search matches of each field, as the index keeps it.
-_SEARCH_FIELD_CHARS = 300
-# Bump when a skim or the indexed fields change: an older index is dropped.
-_SEARCH_INDEX_VERSION = 1
 
 
 def search_history(query: str, payload: dict) -> dict:
-    """Ended sessions on disk that History doesn't list, whose title, folder,
-    id, first or last prompt holds every word of `query`: the newest
-    `SEARCH_RESULTS` as History rows, how many sessions it searched, and
-    whether more matched.
+    """Ended sessions on disk whose title, conversation, folder or id holds
+    every word of `query` (`history_search.search`):
 
-    It searches what backfill would add, any age: every session in a
-    provider's prompt history with its transcript, unless a process may
-    still run it. Each transcript is skimmed once and remembered by size and
-    mtime in history-index.json, so a search reads only transcripts that
-    changed since the last."""
-    words = list(dict.fromkeys(query.lower().split()))
-    if not words:
-        return {"records": [], "searched": 0, "more": False}
-    path = state_paths.state_dir() / "history-index.json"
-    saved = state_paths.read_json_object(path)
-    current = saved.get("version") == _SEARCH_INDEX_VERSION
-    saved = saved.get("files") if current else None
-    saved = saved if isinstance(saved, dict) else {}
-    known = {key for key in map(_record_key, payload["agents"] + payload["history"]) if key}
-    index: dict[str, dict] = {}
-    matches, searched = [], 0
-    for provider, source in _BACKFILL_SOURCES.items():
-        sessions = source.sessions()
-        rollouts = source.rollouts() if sessions else {}
-        for sid, (prompt_ms, title) in sessions.items():
-            rollout = rollouts.get(sid)
-            if not rollout:
-                continue
-            if (provider, sid) in known:
-                # Kept for when History lets it go.
-                if rollout in saved:
-                    index[rollout] = saved[rollout]
-                continue
-            try:
-                stat = os.stat(rollout)
-            except OSError:
-                continue
-            signature = [stat.st_size, stat.st_mtime_ns]
-            entry, info = saved.get(rollout), None
-            if not (isinstance(entry, dict) and entry.get("signature") == signature
-                    and isinstance(entry.get("text"), str)):
-                info = _skim_transcript(rollout, source.parser)
-                if info is None:
-                    continue
-                fields = ("sessionId", "cwd", "windowTitle", "firstPrompt", "lastPrompt")
-                text = "\n".join(" ".join(info[f].split())[:_SEARCH_FIELD_CHARS] for f in fields)
-                entry = {"signature": signature, "text": text.lower()}
-            index[rollout] = entry
-            searched += 1
-            haystack = entry["text"] + "\n" + title.lower()
-            if all(word in haystack for word in words):
-                bound = max(stat.st_mtime_ns // 1_000_000, prompt_ms)
-                matches.append((bound, provider, sid, rollout, prompt_ms, title, info))
-    if index != saved:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            state_paths.write_file(path, json.dumps(
-                {"version": _SEARCH_INDEX_VERSION, "files": index}, separators=(",", ":"),
-            ), durable=False)
-        except OSError:
-            pass  # only a cache: the next search skims again
-    matches.sort(key=lambda match: match[:3], reverse=True)
+    - `records`: the best `SEARCH_RESULTS` that History doesn't list, as its
+      rows, each with the `snippet` that matched; `more` when others did too.
+    - `listed`: provider, id and snippet of each one History lists.
+    - `searched` and `pending`: how many sessions the index holds, and how
+      many it still lacks. The same query again indexes on.
+
+    Best first rather than newest: over whole conversations common words
+    match hundreds, and the newest 50 would bury the session about them."""
+    result = {"records": [], "listed": [], "searched": 0, "pending": 0, "more": False}
+    if not query.split():
+        return result
+    running = set(map(_record_key, payload["agents"]))
+    listed = set(map(_record_key, payload["history"]))
+    sessions = []
+    for provider, source in _SEARCH_SOURCES.items():
+        known = source.sessions()
+        rollouts = source.rollouts() if known else {}
+        sessions += [
+            history_search.Session(provider, sid, rollouts[sid], source.parser, prompt_ms, title)
+            for sid, (prompt_ms, title) in known.items()
+            if sid in rollouts and (provider, sid) not in running
+        ]
+    hits, result["searched"], result["pending"] = history_search.search(
+        query, sessions, state_paths.state_dir(), _is_real_user_prompt,
+    )
     host = _history_host(payload)
-    records: list[dict] = []
     live: dict[str, tuple[set[str], set[str]]] = {}
-    more = False
     with _process_snapshot():
-        for _bound, provider, sid, rollout, prompt_ms, title, info in matches:
-            info = info or _skim_transcript(rollout, _BACKFILL_SOURCES[provider].parser)
-            record = info and _disk_record(provider, sid, info, prompt_ms, title, host)
+        for session, passage in hits:
+            provider, sid = session.provider, session.sid
+            if (provider, sid) in listed:
+                result["listed"].append({
+                    "provider": provider, "sessionId": sid,
+                    "snippet": history_search.snippet(passage, query),
+                })
+                continue
+            if result["more"]:
+                continue
+            info = _skim_transcript(session.path, session.parser)
+            record = info and _disk_record(provider, sid, info, session.prompted, session.title, host)
             if not record or _runs_now(live, provider, sid, record["cwd"]):
                 continue
-            if len(records) == SEARCH_RESULTS:
-                more = True
-                break
-            records.append(record)
-    # Picked by transcript mtime, shown by last activity as History is.
-    records.sort(key=lambda r: r["lastSeenAt"], reverse=True)
-    return {"records": records, "searched": searched, "more": more}
+            if len(result["records"]) == SEARCH_RESULTS:
+                result["more"] = True
+                continue
+            result["records"].append(record | {"snippet": history_search.snippet(passage, query)})
+    return result
 
 
 def disk_history_record(provider: str, sid: str, payload: dict) -> dict | None:
     """The row `search_history` shows for ended session `sid`, which History
     doesn't list; None when its prompt history or transcript doesn't show it."""
-    source = _BACKFILL_SOURCES.get(provider)
+    source = _SEARCH_SOURCES.get(provider)
     found = source.sessions().get(sid) if source else None
     rollout = source.rollouts().get(sid) if source and found else None
     info = _skim_transcript(rollout, source.parser) if source and rollout else None
@@ -3227,7 +3323,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--dismiss")
     parser.add_argument(
         "--search-history", metavar="QUERY",
-        help="Print ended sessions on disk that History doesn't list and that match QUERY.",
+        help="Print ended sessions on disk whose conversation, title, folder or id matches QUERY.",
     )
     args = parser.parse_args(argv)
     state_paths.migrate()
@@ -3235,7 +3331,11 @@ def main(argv: list[str]) -> int:
     requested_at = _parse_requested_at(args.requested_at)
 
     if args.search_history is not None:
-        result = search_history(args.search_history, _load_payload(AGGREGATE_PATH))
+        try:
+            result = search_history(args.search_history, _load_payload(AGGREGATE_PATH))
+        except (OSError, sqlite3.Error) as exc:
+            sys.stderr.write(f"the search index failed: {exc}\n")
+            return 1
         json.dump(result, sys.stdout, separators=(",", ":"))
         sys.stdout.write("\n")
         return 0

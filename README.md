@@ -88,7 +88,7 @@ drive from the keyboard.
 - **Get it all back.** After a reboot or crash, **Restore all** reopens your
   Tern sessions as tabs and your kitty sessions in their own windows. Closed
   one by mistake? Bring it back from History with one click, or search every
-  saved omp and Claude Code session.
+  omp, Claude Code, Codex and pi conversation in Tern.
 
 [Agents and History](docs/sessions.md) covers fuzzy search, focus mode,
 peeking, Teleport, Restore all, older sessions and which terminals and agents

@@ -1425,36 +1425,33 @@ class HistoryBackfillTests(unittest.TestCase):
             payload, _ = agents._locked_sweep(aggregate_path=saved)
         return payload
 
-    def test_search_finds_ended_sessions_history_does_not_keep(self) -> None:
+    def test_search_finds_ended_sessions_beside_those_history_lists(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             work, busy = Path(directory) / "work", Path(directory) / "busy"
             work.mkdir()
             busy.mkdir()
             home = self._home(directory, {
-                "alpha": (str(work), 300), "beta": (str(work), 400),
+                "alpha": (str(work), 300), "beta": (str(work), 400), "running": (str(work), 700),
                 "known": (str(work), 500), "live": (str(work), 600), "other": (str(busy), 100),
             })
-            payload = {"agents": [], "ternInstalled": True,
+            payload = {"agents": [active("omp", "running")], "ternInstalled": True,
                        "history": [history("omp", "known", closedBy="exit", lastSeenAt=1)]}
             # `live` names its session; a process in `busy` names none.
             omp = agents._BACKFILL_SOURCES["omp"]._replace(live=lambda: ({"live"}, {str(busy)}))
-            skimmed = []
-            skim = agents._skim_transcript
 
             def search(query: str) -> dict:
-                skimmed.clear()
                 with (mock.patch.object(agents.Path, "home", return_value=home),
-                      mock.patch.dict(agents.os.environ, {"XDG_STATE_HOME": directory}),
-                      mock.patch.dict(agents._BACKFILL_SOURCES, {"omp": omp}),
-                      mock.patch.object(agents, "_skim_transcript",
-                                        side_effect=lambda path, parser: skimmed.append(path) or skim(path, parser))):
+                      mock.patch.dict(agents.os.environ, {"XDG_STATE_HOME": directory, "CODEX_HOME": ""}),
+                      mock.patch.dict(agents._SEARCH_SOURCES, {"omp": omp})):
                     return agents.search_history(query, payload)
 
-            # Every word somewhere: its title, folder or prompts. Not what
-            # History lists or what may still run; newest first.
+            # Every word somewhere: its title, folder or conversation.
             found = search("PROMPT title")
             self.assertEqual([r["sessionId"] for r in found["records"]], ["beta", "alpha"])
-            self.assertEqual((found["searched"], found["more"]), (4, False))
+            self.assertEqual((found["searched"], found["pending"], found["more"]), (5, 0, False))
+            # History's own row is named, for the text only the search sees.
+            self.assertEqual(found["listed"], [
+                {"provider": "omp", "sessionId": "known", "snippet": ["", "prompt", " known"]}])
             # More only when another one would show: `other` matches, but may still run.
             for limit, more in ((1, True), (2, False)):
                 with mock.patch.object(agents, "SEARCH_RESULTS", limit):
@@ -1462,17 +1459,64 @@ class HistoryBackfillTests(unittest.TestCase):
             alpha = found["records"][1]
             self.assertEqual((alpha["windowTitle"], alpha["cwd"], alpha["host"]), ("title alpha", str(work), "tern"))
             self.assertEqual(alpha["resumeCommand"], agents._resume_command("omp", "alpha", str(work), True))
+            self.assertEqual(alpha["snippet"], ["", "prompt", " alpha"])
             self.assertEqual([r["sessionId"] for r in search("alpha work")["records"]], ["alpha"])
-            self.assertEqual(search("")["records"], [])
-            # Skimmed once, then read only when the transcript changes.
-            search("nothing matches")
-            self.assertEqual(skimmed, [])
-            rollout = next((home / ".omp" / "agent" / "sessions").glob("*/*_beta.jsonl"))
-            with rollout.open("a") as out:
-                out.write(json.dumps({"type": "message", "message": {"role": "user", "content": "zebra"}}) + "\n")
-            self.assertEqual([r["sessionId"] for r in search("zebra")["records"]], ["beta"])
-            # Skimmed once more, and its record built from that skim.
-            self.assertEqual(skimmed, [str(rollout)])
+            self.assertEqual(search(" ")["records"], [])
+
+    def test_search_finds_interactive_codex_sessions_of_its_codex_home(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            work, codex = Path(directory) / "work", Path(directory) / "codex"
+            work.mkdir()
+            folder = codex / "sessions" / "2026" / "01" / "02"
+            folder.mkdir(parents=True)
+            for sid, source in (("c1", "cli"), ("c2", "exec")):
+                write_jsonl(folder / f"rollout-2026-01-02T03-04-05-{sid}.jsonl", [
+                    # Codex saves its instructions in the line that names the session.
+                    {"type": "session_meta", "payload": {
+                        "id": sid, "cwd": str(work), "source": source, "base_instructions": "x" * 200_000}},
+                    # What a fork repeats of its parent.
+                    {"type": "session_meta", "payload": {"id": "parent", "cwd": directory, "source": "cli"}},
+                    {"type": "response_item", "timestamp": zulu(300), "payload": {
+                        "type": "message", "role": "user",
+                        "content": [{"type": "input_text", "text": "find the walrus"}]}},
+                ])
+            (codex / "session_index.jsonl").write_text(jsonl([
+                {"id": "c1", "thread_name": "Old"}, {"id": "c1", "thread_name": "Renamed"}]))
+            home = Path(directory) / "home"
+            home.mkdir()
+            payload = {"agents": [], "history": [], "ternInstalled": True}
+            with (mock.patch.object(agents.Path, "home", return_value=home),
+                  mock.patch.object(agents, "_pgrep", return_value=[]),
+                  mock.patch.dict(agents.os.environ, {"XDG_STATE_HOME": directory, "CODEX_HOME": str(codex)})):
+                rows = agents.search_history("walrus renamed", payload)["records"]
+                self.assertEqual([r["sessionId"] for r in rows], ["c1"])
+                row = {k: v for k, v in rows[0].items() if k != "snippet"}
+                self.assertEqual((row["windowTitle"], row["codexHome"]), ("Renamed", str(codex)))
+                self.assertEqual(
+                    row["resumeCommand"], agents._resume_command("codex", "c1", str(work), True, str(codex)))
+                # What Launch looks up for a row History doesn't list.
+                self.assertEqual(agents.disk_history_record("codex", "c1", payload), row)
+
+    def test_a_skim_follows_the_branch_omp_resumes(self) -> None:
+        def turn(sid: str, parent: str | None, role: str, text: str) -> dict:
+            return {"type": "message", "id": sid, "parentId": parent, "timestamp": zulu(300),
+                    "message": {"role": role, "content": [{"type": "text", "text": text}]}}
+
+        def skim(path: Path, *records: dict) -> str:
+            write_jsonl(path, [{"type": "session", "id": "s", "cwd": "/w"}, *records])
+            return agents._skim_transcript(str(path), "pi")["lastPrompt"]
+
+        kept = turn("a", None, "user", "kept prompt")
+        left = [turn("b", "a", "assistant", "reply"), turn("c", "b", "user", "abandoned prompt")]
+        back = turn("d", "a", "assistant", "another reply")
+        long = turn("p", None, "assistant", "x" * 3 * agents._SKIM_BYTES)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "s.jsonl"
+            self.assertEqual(skim(path, kept, *left), "abandoned prompt")
+            self.assertEqual(skim(path, kept, *left, back), "kept prompt")
+            self.assertEqual(skim(path, long, {**kept, "parentId": "p"}, *left, back), "kept prompt")
+            # The switch is the first whole line of the end that is read.
+            self.assertEqual(skim(path, kept, *left, {**long, "parentId": "c"}, back), "kept prompt")
 
     def test_unseen_ended_sessions_are_added_unless_live_known_or_gone(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

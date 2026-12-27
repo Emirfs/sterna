@@ -6,9 +6,11 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "contents" / "scripts"))
-from stretch_text import short_forms  # noqa: E402
+import stretch_text  # noqa: E402
+from stretch_text import full_text, short_forms  # noqa: E402
 
 
 class ShortFormTests(unittest.TestCase):
@@ -123,6 +125,15 @@ class ShortFormTests(unittest.TestCase):
 
     def test_text_without_markup_is_returned_unchanged(self) -> None:
         self.check({"": "", "plain } text | here }}": "plain } text | here }}"})
+
+
+class FullTextTests(unittest.TestCase):
+    def test_both_forms_are_kept_where_omp_stretch_is_installed(self) -> None:
+        text = "The {{cache|stale cache}} {{works|runs {{well|very well}}}}, {{name}}."
+        with mock.patch.object(stretch_text, "_omp_stretch_installed", return_value=True):
+            self.assertEqual(full_text(text), "The stale cache works runs very well, {{name}}.")
+        with mock.patch.object(stretch_text, "_omp_stretch_installed", return_value=False):
+            self.assertEqual(full_text(text), text)
 
 
 if __name__ == "__main__":

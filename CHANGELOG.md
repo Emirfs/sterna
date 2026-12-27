@@ -5,6 +5,7 @@
 ### Features
 
 - In Tern, turn on **Show remaining quota** under **Sterna Settings → Usage** to see what's left in the Usage tab and widget bar.
+- History searches whole omp, Claude Code, Codex and pi conversations and shows the matching text.
 
 ### Fixes
 

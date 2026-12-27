@@ -818,4 +818,82 @@ do (function()
 		store.agents = nil
 	end)
 
+	check("History's search shows where it matched and runs on until its index is complete", function()
+		fresh()
+		table.clear(blocks)
+		store.diskSearches, store.historyMemo = {}, nil
+		local function row(id: string, title: string): any
+			return { provider = "omp", sessionId = id, windowTitle = title, host = "tern", cwd = "/w", closedBy = "exit", lastSeenAt = 1000 }
+		end
+		store.agents = { agents = {}, history = { row("kept", "Kept"), row("unrelated", "Unrelated") } }
+		local b = fakeBlock()
+		b.tab, b.filter = "history", "Walrus"
+		blocks[99] = b
+		local function runs(): { any }
+			return fake.runsOf("sterna_agents.py")
+		end
+		local function answer(pending: number)
+			local found = row("old", "Old")
+			found.snippet = { "the ", "walrus", " plan" }
+			local all = runs()
+			local err = fake.answer(all[#all], { stdout = fake.json({ records = { found }, searched = 5, pending = pending, more = false,
+				listed = { { provider = "omp", sessionId = "kept", snippet = { "a second ", "walrus", "" } } } }) })
+			assert(err == nil, err)
+		end
+		-- Runs what the last timer waits for.
+		local function elapse()
+			table.remove(fake.timers).cb()
+		end
+		act(b, "search_all")
+		assert(#runs() == 1 and fake.has(runs()[1].argv, "--search-history=walrus"), "not searched")
+		act(b, "search_all")
+		assert(#runs() == 1, "searched twice at once")
+		fake.timers = {}
+		answer(7)
+		local shown = fake.text(historyView(b, 2000))
+		for _, text in { "Old", "the ", " plan", "Kept", "a second ", "Indexing older sessions, 7 left" } do
+			assert(string.find(shown, text, 1, true), text .. " is missing from " .. shown)
+		end
+		assert(not string.find(shown, "Unrelated", 1, true), "a session without the word shows")
+		local marks, seen = 0, {}
+		local function count(v: any)
+			if type(v) == "table" and v ~= fake.any and not seen[v] then
+				seen[v] = true
+				if v.ui == "span" and v.args[1] == "walrus" and v.args[2] == "mark strong" then
+					marks += 1
+				end
+				for _, x in v do
+					count(x)
+				end
+			end
+		end
+		count(historyView(b, 2000))
+		assert(marks == 2, "matches marked: " .. marks)
+
+		assert(#runs() == 1 and #fake.timers == 1, "the next run is not due")
+		elapse()
+		assert(#runs() == 2, "not run again")
+		answer(0)
+		assert(#fake.timers == 0, "still polls a complete index")
+		shown = fake.text(historyView(b, 2000))
+		assert(string.find(shown, "Searched 5 saved sessions", 1, true), shown)
+
+		-- Another filter while the next run waits.
+		act(b, "search_all")
+		answer(3)
+		b.filter = "other"
+		elapse()
+		assert(#runs() == 3, "polls for a filter no one shows")
+		b.filter = "walrus"
+		shown = fake.text(historyView(b, 2000))
+		assert(string.find(shown, "Searched 5 of 8 saved sessions", 1, true), shown)
+		-- The dashboard closes while a run is under way.
+		act(b, "search_all")
+		assert(#runs() == 4, "a stopped search can't be run again")
+		blocks[99] = nil
+		answer(3)
+		assert(#fake.timers == 0, "polls for a closed dashboard")
+		store.agents, store.historyMemo, store.diskSearches = nil, nil, {}
+	end)
+
 end)() end

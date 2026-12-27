@@ -471,7 +471,8 @@ local store = {
 	agentsRaw = "",
 	historyMemo = nil :: any, -- ended sessions in one agents snapshot, plus the last History filter
 	-- History's searches of every saved session (`search_all`), by the filter they ran for.
-	diskSearches = {} :: { [string]: { running: boolean, rows: { any }, searched: number, more: boolean, error: string? } },
+	diskSearches = {} :: { [string]: { running: boolean, rows: { any }, snippets: { [string]: { string } }, searched: number,
+		pending: number, more: boolean, error: string? } },
 	scanning = false,
 	summarySig = "",
 	-- Keep the list ready for the first frame, but only publish prompts and recaps while open.
@@ -3037,7 +3038,7 @@ local function focusedKey(list: { any }): string?
 	return hit
 end
 
--- `found`: a session History doesn't keep, which `search_all` found.
+-- `found`: a session History doesn't keep, which `searchDisk` found.
 type Row = { key: string, record: any, history: boolean, waiting: boolean?, found: boolean? }
 
 -- Over a day in a state other than working or blocked: the tab's eye switch hides these.
@@ -3148,8 +3149,64 @@ store.askLabels = function()
 	end)
 end
 
+-- Searches every saved session for `q`, beyond what History keeps: whole conversations, through an index
+-- each run of the helper takes further. Runs again until that is complete, while a History tab still shows `q`.
+function store.searchDisk(q: string)
+	local search: any = { running = true, rows = {}, snippets = {}, searched = 0, pending = 0, more = false, error = nil }
+	store.diskSearches[q] = search
+	local function wanted(): boolean
+		for _, b in blocks do
+			if b.tab == "history" and string.lower(b.filter) == q then
+				return true
+			end
+		end
+		return false
+	end
+	local function run()
+		-- `=`: a filter that starts with "-" is no option.
+		python("sterna_agents.py", { "--search-history=" .. q }, 120000, function(res)
+			if store.diskSearches[q] ~= search then
+				return
+			end
+			search.running = false
+			local okj, data = pcall(tern.json.decode, res.stdout)
+			if res.status ~= 0 or not okj or type(data) ~= "table" or type(val(data.records)) ~= "table" then
+				search.error = if res.timed_out then "it took over 2 minutes"
+					elseif firstLine(res.stderr) ~= "" then firstLine(res.stderr) else "no answer"
+			else
+				local snippets = {}
+				for _, list in { data.records, val(data.listed) or {} } do
+					for _, r in list do
+						snippets[recordKey(r)] = val(r.snippet) or {}
+					end
+				end
+				search.rows, search.snippets = data.records, snippets
+				search.searched = tonumber(val(data.searched)) or 0
+				search.pending = tonumber(val(data.pending)) or 0
+				search.more = val(data.more) == true
+				if search.pending > 0 and wanted() then
+					search.running = true
+					tern.timer(300, function()
+						if store.diskSearches[q] ~= search then
+							return
+						end
+						if wanted() then
+							run()
+						else
+							search.running = false
+						end
+					end)
+				end
+			end
+			renderAll()
+		end)
+	end
+	run()
+	renderAll()
+end
+
 -- Ended sessions that are not live again, matching `q`: restart rows by desktop, then exits newest first,
--- then the sessions History doesn't keep that `searchAll` found for `q`.
+-- then the sessions History doesn't keep that `searchDisk` found for `q`, best first.
 local function historyRows(q: string): ({ any }, { any }, { any })
 	local index = historyIndex()
 	local limit = if q == "" then math.min(#index.exited, setting("historyLimit")) else #index.exited
@@ -3167,15 +3224,17 @@ local function historyRows(q: string): ({ any }, { any }, { any })
 		end)
 		index.sorted = true
 	end
+	-- The search also reads conversations History's rows hold only the end of.
+	local inText = if search then search.snippets else {}
 	local reboot, exited = {}, {}
 	for _, r in index.reboot do
-		if recordMatches(r, q) then
+		if recordMatches(r, q) or inText[recordKey(r)] then
 			table.insert(reboot, r)
 		end
 	end
 	for i = 1, limit do
 		local r = index.exited[i]
-		if recordMatches(r, q) then
+		if recordMatches(r, q) or inText[recordKey(r)] then
 			table.insert(exited, r)
 		end
 	end
@@ -3420,7 +3479,7 @@ local LIST_MAX = { lines = 1000 }
 -- Node path of list rows: the `fill` box in the main region, then the list.
 local LIST_PATH = "main.fill.list."
 
--- `found`: a session History doesn't keep, which `searchAll` found; there's no row to dismiss.
+-- `found`: a session History doesn't keep, which `searchDisk` found; there's no row to dismiss.
 local function peekNode(b: Block, r: any, history: boolean, found: boolean?): Node
 	local kids: { Node } = {}
 	local recap = str(r.recap)
@@ -3557,7 +3616,20 @@ end
 
 local function addRow(kids: { Node }, row: Node, r: any, q: string)
 	table.insert(kids, row)
-	local snip = snippetNode(r, q)
+	local search = store.diskSearches[q]
+	local passage = if search then search.snippets[recordKey(r)] else nil
+	local snip = if passage and #passage > 0 and not recordMatches(r, q) then nil else snippetNode(r, q)
+	if passage and #passage > 0 and not snip then
+		-- Where the search found it: every second string is a match.
+		local spans: { Span | string } = {}
+		for i, part in passage do
+			if part ~= "" then
+				table.insert(spans, if i % 2 == 0 then ui.span(part, "mark strong") else part)
+			end
+		end
+		snip = withp(ui.col({ ui.node("text", { spans = spans, lines = 2 }) }),
+			{ key = "snip-" .. recordKey(r), role = "sterna.snippet", gap = "sm" })
+	end
 	if snip then
 		table.insert(kids, snip)
 	end
@@ -3586,11 +3658,11 @@ local function listView(b: Block, children: { Node }, empty: Node): Node
 	}, children)
 end
 
--- An inline empty state; `act` adds its one quiet button.
+-- An inline empty state; `act` adds its one button, quiet unless it names a variant.
 local function emptyNode(icon: string, title: string, text: string?, act: { [string]: any }?): Node
 	local kids: { Node } = {}
 	if act then
-		table.insert(kids, button(act.text, act.act, { variant = "quiet" }))
+		table.insert(kids, button(act.text, act.act, { variant = act.variant or "quiet" }))
 	end
 	return ui.node("empty", { variant = "inline", frame = true, icon = icon, title = title, text = text }, kids)
 end
@@ -3660,13 +3732,16 @@ local function historyView(b: Block, now: number): Node
 	end
 	-- A filter searches the exits History keeps; every saved session only on request (`search_all`).
 	local s = store.diskSearches[q]
-	local status, act = "Searched the sessions History keeps", { text = "Search all sessions", act = "search_all", busy = false }
+	local status = "Searched the sessions History keeps"
+	local act = { text = "Search all sessions", act = "search_all", busy = false, variant = if s then "quiet" else "primary" }
 	if s and s.running then
-		status, act.busy = "Searching every saved session…", true
+		status = if s.pending > 0 then "Indexing older sessions, " .. s.pending .. " left" else "Searching every saved session…"
+		act.busy = true
 	elseif s and s.error then
 		status, act.text = "Search failed: " .. s.error, "Try again"
 	elseif s then
-		status = "Searched " .. s.searched .. " more saved sessions" .. (if s.more then ", showing the newest " .. #s.rows else "")
+		status = "Searched " .. s.searched .. (if s.pending > 0 then " of " .. (s.searched + s.pending) else "")
+			.. " saved sessions" .. (if s.more then ", showing the best " .. #s.rows .. " older ones" else "")
 		act.text = "Search again"
 	end
 	if #kids == 0 then
@@ -3674,7 +3749,7 @@ local function historyView(b: Block, now: number): Node
 			if act.busy then { text = "Clear", act = "clear" } else act))
 	end
 	table.insert(kids, groupHead("h-search", { ui.span(status, "muted") },
-		{ button(act.text, act.act, { variant = "quiet", busy = act.busy }) }))
+		{ button(act.text, act.act, { variant = act.variant, busy = act.busy }) }))
 	return listView(b, kids, noMatch(b, "closed session"))
 end
 
@@ -4414,32 +4489,10 @@ local function act(b: Block, name: string)
 		store.writeSetting("hideOld", not setting("hideOld"))
 		renderAll()
 	elseif name == "search_all" then
-		-- Searches every saved session for the filter, beyond the exits History keeps:
-		-- skimming each transcript once can take seconds, so only on request. Inline:
-		-- this chunk is at Luau's 200 top-level locals.
 		local q = string.lower(b.filter)
 		local s = store.diskSearches[q]
 		if string.find(q, "%S") and not (s and s.running) then
-			local search = { running = true, rows = {}, searched = 0, more = false, error = nil }
-			store.diskSearches[q] = search
-			renderAll()
-			-- `=`: a filter that starts with "-" is no option.
-			python("sterna_agents.py", { "--search-history=" .. q }, 120000, function(res)
-				if store.diskSearches[q] ~= search then
-					return
-				end
-				search.running = false
-				local okj, data = pcall(tern.json.decode, res.stdout)
-				if res.status ~= 0 or not okj or type(data) ~= "table" or type(val(data.records)) ~= "table" then
-					search.error = if res.timed_out then "it took over 2 minutes"
-						elseif firstLine(res.stderr) ~= "" then firstLine(res.stderr) else "no answer"
-				else
-					search.rows = data.records
-					search.searched = tonumber(val(data.searched)) or 0
-					search.more = val(data.more) == true
-				end
-				renderAll()
-			end)
+			store.searchDisk(q)
 		end
 	elseif name == "restore_all" then
 		restoreAll(b)
