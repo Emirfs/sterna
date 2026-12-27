@@ -141,6 +141,14 @@ class TernLocalsTests(unittest.TestCase):
                                  f"move code into an existing function or table:\n{proc.stdout}{proc.stderr}")
 
 
+class TernStoreTests(unittest.TestCase):
+    def test_window_half_never_sets_tern_kv(self) -> None:
+        for name in ("window", "rail"):
+            self.assertNotRegex(_text(ROOT / f"tern/{name}.luau"), r"\btern\.kv\.set\b",
+                                f"tern/{name}.luau: tern.kv loses keys when both halves set it; "
+                                "the window half saves through common.store.set")
+
+
 class DocsTests(unittest.TestCase):
     def test_readme_links_every_docs_page(self) -> None:
         readme = _text(ROOT / "README.md")

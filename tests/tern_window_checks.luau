@@ -228,13 +228,81 @@ do (function()
 		assert(#here.parkedPanes == 1, "the local window parks pane 5")
 	end)
 
+	check("store: an older build's tern.kv value carries over until it is set or deleted", function()
+		fresh()
+		local key = "closeWhenDone:w1"
+		fake.kv[key] = { ["5"] = "s1" }
+		local old = common.store.get(key)
+		assert(old["5"] == "s1" and table.clone(old)["5"] == "s1")
+		common.store.set(key, nil)
+		assert(common.store.get(key) == nil, "a deleted key came back from tern.kv")
+		common.store.set(key, { ["6"] = "s2" })
+		assert(common.store.get(key)["6"] == "s2" and common.store.get(key)["5"] == nil)
+		assert(fake.kv[key]["5"] == "s1", "the window wrote tern.kv")
+	end)
+
+	check("store: a file cut short gives the last value, until it is whole again", function()
+		fresh()
+		common.store.set("waitingResumes", { r1 = { result = "done" } })
+		local file = "/plugin-data/sterna/window/waiting%52esumes.json"
+		local text = fake.files[file]
+		fake.kv.waitingResumes = { r0 = {} }
+		fake.files[file] = string.sub(text, 1, 9)
+		assert(common.store.get("waitingResumes").r1.result == "done")
+		fake.files[file] = tern.json.encode({ v = { r2 = { result = "failed" } } })
+		assert(common.store.get("waitingResumes").r2.result == "failed", "never read again")
+	end)
+
+	check("store: a crash while the file is written leaves the value in its spare", function()
+		fresh()
+		common.store.set("before", { a = 1 })
+		local text = fake.files["/plugin-data/sterna/window/before.spare.json"]
+		-- A key this VM never read, as after a restart.
+		fake.files["/plugin-data/sterna/window/crashed.json"] = string.sub(text, 1, 5)
+		assert(common.store.get("crashed") == nil)
+		fake.files["/plugin-data/sterna/window/crashed.spare.json"] = text
+		assert(common.store.get("crashed").a == 1, "the spare wasn't read")
+		common.store.set("crashed", { a = 2 })
+		assert(common.store.get("crashed").a == 2)
+	end)
+
+	check("store: an unchanged value isn't written, a failed write raises and can be retried", function()
+		fresh()
+		common.store.set("sidebarLayout", { left = true })
+		fake.failWrites = true
+		common.store.set("sidebarLayout", { left = true })
+		assert(not pcall(common.store.set, "sidebarLayout", { left = false }), "a failed write passed silently")
+		assert(common.store.get("sidebarLayout").left == true)
+		fake.failWrites = false
+		common.store.set("sidebarLayout", { left = true })
+		assert(fake.files["/plugin-data/sterna/window/sidebar%4cayout.json"] == tern.json.encode({ v = { left = true } }),
+			"left the file cut short")
+	end)
+
+	check("store: keys differing in case or punctuation get their own portable file names", function()
+		fresh()
+		local keys = { "waitingTabs:", "waitingTabs:a", "waitingTabs:A", "waitingTabs:a/b", "waitingTabs:a\\b", "waitingTabs:a%2fb" }
+		for i, key in keys do
+			common.store.set(key, i)
+		end
+		local names = {}
+		for file in fake.files do
+			local name = string.match(file, "^/plugin%-data/sterna/window/([%w%%_.-]+)$")
+			assert(name and not names[string.lower(name)], "unsafe or shared name: " .. file)
+			names[string.lower(name)] = true
+		end
+		for i, key in keys do
+			assert(common.store.get(key) == i, key)
+		end
+	end)
+
 	check("publishPanes: a window on a remote host publishes none of its panes", function()
 		fresh()
 		publishPanes(fakeCx("w1", "remote", { { pane = 5, parked = true } }))
-		local entry = fake.kv.waitingPanes and fake.kv.waitingPanes.w1
+		local entry = fake.win.waitingPanes and fake.win.waitingPanes.w1
 		assert(entry and #entry.panes == 0 and #entry.parked == 0, "published " .. tern.json.encode(entry))
 		publishPanes(fakeCx("w2", "local", { { pane = 5, parked = true } }))
-		entry = fake.kv.waitingPanes.w2
+		entry = fake.win.waitingPanes.w2
 		assert(entry and entry.panes[1] == 5 and entry.parked[1] == 5, "local panes missing")
 	end)
 
@@ -243,11 +311,11 @@ do (function()
 		fake.kv.summary = { waiting = { panes = { ["5"] = { on_me = true, outcome = "attention" } } } }
 		local remote = fakeCx("w1", "remote", { { pane = 5, tab = 1 } }, { { id = 1 } })
 		lead(remote)
-		assert(fake.kv.waitingLeader == nil, "took the lease")
+		assert(fake.win.waitingLeader == nil, "took the lease")
 		assert(#remote.colored == 0, "colored a remote tab")
 		local here = fakeCx("w2", "local", { { pane = 5, tab = 1 } }, { { id = 1 } })
 		lead(here)
-		assert(fake.kv.waitingLeader and fake.kv.waitingLeader.key == "w2", "the local window leads")
+		assert(fake.win.waitingLeader and fake.win.waitingLeader.key == "w2", "the local window leads")
 		assert(#here.colored == 1 and here.colored[1].color == "yellow", "the local tab is colored")
 	end)
 
@@ -295,19 +363,19 @@ do (function()
 		assert(#runs == 1, "reserved " .. #runs .. " times")
 		local err = fake.answer(runs[1], blocked)
 		assert(err == nil, err)
-		local entry = fake.kv.waitingResumes.r1
+		local entry = fake.win.waitingResumes.r1
 		assert(entry.retryAt and entry.blocked and not entry.result, "stored " .. tern.json.encode(entry))
 		runActions(cx, true)
 		assert(#fake.runsOf("sterna_focus.py") == 1, "reserved again before its time")
 		assert(#fake.runsOf("sterna_waiting.py") == 0, "acked a blocked resume")
 		-- Its time came, and the omp still says nothing after RESERVE_BLOCKED_S.
-		fake.kv.waitingResumes = { r1 = { blocked = os.clock() - RESERVE_BLOCKED_S - 1, retryAt = os.clock() - 1 } }
+		fake.win.waitingResumes = { r1 = { blocked = os.clock() - RESERVE_BLOCKED_S - 1, retryAt = os.clock() - 1 } }
 		runActions(cx, true)
 		runs = fake.runsOf("sterna_focus.py")
 		assert(#runs == 2, "reserved " .. #runs .. " times")
 		err = fake.answer(runs[2], blocked)
 		assert(err == nil, err)
-		assert(fake.kv.waitingResumes.r1.result == "failed", "stored " .. tern.json.encode(fake.kv.waitingResumes.r1))
+		assert(fake.win.waitingResumes.r1.result == "failed", "stored " .. tern.json.encode(fake.win.waitingResumes.r1))
 		runActions(cx, true)
 		local acks = fake.runsOf("sterna_waiting.py")
 		assert(#acks == 1 and fake.has(acks[1].argv, "failed"), "acks: " .. #acks)
@@ -502,17 +570,17 @@ do (function()
 		fake.kv.summary = { waiting = { panes = { ["5"] = { session = "s1" } } } }
 		afterTurn("safe", "prompt")
 		assert(#closed == 1 and closed[1] == 5, "closed: " .. tern.json.encode(closed))
-		assert(fake.kv["closeWhenDone:w1"] == nil, "still armed: " .. tern.json.encode(fake.kv["closeWhenDone:w1"]))
+		assert(fake.win["closeWhenDone:w1"] == nil, "still armed: " .. tern.json.encode(fake.win["closeWhenDone:w1"]))
 		-- Still park only once the turn is over: it stays open and says why.
 		arm()
 		table.clear(closed)
 		afterTurn("park", "turn")
-		assert(#closed == 0 and fake.kv["closeWhenDone:w1"] == nil, "park only: " .. tern.json.encode(closed))
+		assert(#closed == 0 and fake.win["closeWhenDone:w1"] == nil, "park only: " .. tern.json.encode(closed))
 		assert(string.find(cx.toasts[#cx.toasts], "left the session open", 1, true), "toast: " .. tostring(cx.toasts[#cx.toasts]))
 		-- Parking it takes the arm back: a parked pane never closes.
 		arm()
 		fake.handlers.canvas_action({ pane = 9, owner = "sterna", act = "card_park_session", about = about }, cx)
-		assert(fake.kv["closeWhenDone:w1"] == nil, "armed after park")
+		assert(fake.win["closeWhenDone:w1"] == nil, "armed after park")
 	end)
 
 	check("openCard: an out-of-date recap is written fresh once, with links and no last exchange under it", function()

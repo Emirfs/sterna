@@ -78,9 +78,33 @@ do
 		decoded[token] = copy(v)
 		return token
 	end
+	-- As text would give `v` back: object keys are strings.
+	local function parsed(v: any): any
+		if type(v) ~= "table" or v == NULL then
+			return v
+		end
+		local list = arrays[v] or #v > 0
+		local out = {}
+		for k, x in v do
+			out[if list then k else tostring(k)] = parsed(x)
+		end
+		if list then
+			arrays[out] = true
+		end
+		return out
+	end
 
 	fake.NULL = NULL
 	fake.any = any
+	-- What the window half saved (common.store), read and set as fields.
+	fake.win = setmetatable({}, {
+		__index = function(_, key: string)
+			return fake.loaded["./common"].store.get(key)
+		end,
+		__newindex = function(_, key: string, value: any)
+			fake.loaded["./common"].store.set(key, value)
+		end,
+	})
 	-- The window half gets kv tables frozen, as Tern protects them there.
 	fake.frozenKv = false
 	function fake.reset()
@@ -88,6 +112,7 @@ do
 		fake.mounts = {}
 		fake.failKv = {} -- key -> true: setting it raises
 		fake.files = {}
+		fake.failWrites = false -- true: a file write leaves the file cut short and raises
 		fake.runs = {}
 		fake.panes = {}
 		fake.logs = {}
@@ -145,6 +170,14 @@ do
 			exists = function(path: string): boolean
 				return fake.files[path] ~= nil
 			end,
+			mkdir = function(_path: string) end,
+			write = function(path: string, text: string)
+				if fake.failWrites then
+					fake.files[path] = string.sub(text, 1, #text // 2)
+					error("write failed: " .. path)
+				end
+				fake.files[path] = text
+			end,
 			remove = function(path: string)
 				fake.files[path] = nil
 			end,
@@ -156,7 +189,11 @@ do
 				arrays[out] = true
 				return out
 			end,
-			encode = encode,
+			encode = function(v: any): string
+				local text = encode(v)
+				decoded[text] = parsed(v)
+				return text
+			end,
 			decode = function(text: string): any
 				local v = decoded[text]
 				if v == nil then
@@ -289,9 +326,13 @@ do
 	end
 end
 
--- What the halves `require`: tern/common.luau, which tests/test_tern_luau.py
--- splices in as fake.common.
+-- What the halves and their modules `require`: tern/'s other files, which
+-- tests/test_tern_luau.py splices in as functions, by required name.
+fake.modules = {}
+fake.loaded = {}
 local function require(name)
-	assert(name == "./common")
-	return fake.common
+	if not fake.loaded[name] then
+		fake.loaded[name] = fake.modules[name]()
+	end
+	return fake.loaded[name]
 end

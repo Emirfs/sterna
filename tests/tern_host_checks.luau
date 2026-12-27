@@ -26,7 +26,7 @@ do (function()
 
 	check("agent previews sort by conversation, not scan time or background tools", function()
 		fresh()
-		fake.kv.waitingPanes = { w = { at = os.clock(), sidebar = true } }
+		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = true } }
 		scan({
 			{ host = "tern", ternPane = 1, sessionId = "old", state = "working", updatedAt = 900, stateChangedAt = 800,
 				recent = { { role = "user", ts = 100 }, { role = "assistant", kind = "tools", ts = 700 } } },
@@ -56,7 +56,7 @@ do (function()
 
 	check("a cold scan supplies an open sidebar without another host tick", function()
 		fresh()
-		fake.kv.waitingPanes = { w = { at = os.clock(), sidebar = true } }
+		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = true } }
 		ticks = 0
 		tick()
 		fake.files[AGENTS_FILE] = fake.json({ agents = {
@@ -73,31 +73,54 @@ do (function()
 			stale = { at = os.clock() - 31, sidebar = true },
 			future = { at = os.clock() + 60, sidebar = true },
 		}
-		fake.kv.waitingPanes = windows
+		fake.win.waitingPanes = windows
 		local agent = { host = "tern", ternPane = 1, sessionId = "s", state = "idle", lastPrompt = string.rep("x", 130) }
 		scan({ agent })
 		assert(fake.kv.summary.agentRows == nil and fake.kv.summary.counts.idle == 1)
 		assert(fake.kv.sidebarRows[1].pane == 1 and not string.find(tern.json.encode(fake.kv.sidebarRows), "xxxx", 1, true))
 		windows.first = { at = os.clock(), sidebar = true }
+		fake.win.waitingPanes = windows
 		tick()
 		local row = fake.kv.sidebarRows[1]
 		assert(row.title ~= agent.lastPrompt and row.summary == nil, "the clipped title repeated its prompt in the tooltip")
 		local revision = fake.kv.sidebarRevision
 		windows.second = { at = os.clock(), sidebar = true }
 		windows.first.sidebar = false
+		fake.win.waitingPanes = windows
 		scan({ agent })
 		assert(fake.kv.sidebarRows and revision ~= nil and fake.kv.sidebarRevision == revision, "unchanged rows invalidated")
 		agent.windowTitle = "Another title"
 		scan({ agent })
 		assert(fake.kv.sidebarRows[1].summary == "Last prompt: " .. agent.lastPrompt and fake.kv.sidebarRevision ~= revision)
 		windows.second.at = os.clock() - 31
+		fake.win.waitingPanes = windows
 		tick()
 		assert(fake.kv.sidebarRows[1].title == "Another title" and not fake.kv.sidebarRows[1].summary)
 	end)
 
+	check("the window's goto and focus reach the host through its own files", function()
+		fresh()
+		local rendered = 0
+		blocks[7] = { tab = "agents", cx = { render = function()
+			rendered += 1
+		end } }
+		fake.kv.goto = { pane = 7, tab = "usage", seq = "older build" }
+		fake.win.goto = { pane = 7, tab = "history", seq = "new" }
+		applyGoto()
+		applyGoto()
+		local tab = blocks[7].tab
+		blocks[7] = nil
+		assert(tab == "history" and rendered == 1, "tab " .. tab .. ", rendered " .. rendered)
+		local row = { provider = "omp", sessionId = "s", ternPane = 7 }
+		assert(focusedKey({ row }) == nil)
+		fake.win.focus = 7
+		assert(focusedKey({ row }) == recordKey(row))
+		assert(fake.kv.focus == nil and fake.kv.goto.seq == "older build", "the window's keys went to tern.kv")
+	end)
+
 	check("colliding pane numbers only match this daemon's agents in the sidebar and set-aside", function()
 		fresh("321-100")
-		fake.kv.waitingPanes = { w = { at = os.clock(), sidebar = true } }
+		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = true } }
 		local mine = { host = "tern", ternPane = 7, sessionId = "mine", state = "idle", ancestorPids = { 12, 321, 85 } }
 		local other = { host = "tern", ternPane = 7, sessionId = "other", state = "idle", ancestorPids = { 33, 3210, 85 } }
 		scan({ mine, other })
@@ -328,7 +351,7 @@ do (function()
 	check("sidebar preferences survive refresh and reset without exposing hidden recaps", function()
 		fresh()
 		local s = prefs.new(fakeBlock().cx, "sidebar")
-		fake.kv.waitingPanes = { w = { at = os.clock(), sidebar = true } }
+		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = true } }
 		scan({ { host = "tern", ternPane = 1, state = "idle", sessionId = "a", recap = "Review notes" } })
 		for _, id in { "sidebarColors", "sidebarTransparent", "sidebarRecaps" } do
 			assert(saveSetting(s, SETTINGS_BY_ID[id], false))

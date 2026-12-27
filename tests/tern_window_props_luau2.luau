@@ -127,7 +127,7 @@ do (function()
 			fake.kv.waitingRequest = { pane = 99, target = target, op = "open", seq = seed, at = wall, error = "unreachable-" .. seed }
 			waitingRequest(cx)
 			assert(#cx.toasts == 0, "cross-window request toasted immediately")
-			if claimed then fake.kv.waitingRequestTaken = seed end
+			if claimed then fake.win.waitingRequestTaken = seed end
 			for _, timer in fake.timers do if timer.delay == 2000 then timer.cb(cx) end end
 			assert(#cx.toasts == (if claimed then 0 else 1), "wrong unclaimed focus notification")
 			if not claimed then assert(fake.text(cx.toasts):find("unreachable-" .. seed, 1, true)) end
@@ -137,15 +137,15 @@ do (function()
 	prop("leases expire on monotonic time and reject pre-reboot future stamps [ed214ca]", function(r)
 		local cx = context()
 		local left = r(1, 30)
-		fake.kv.waitingLeader = { key = "other-window", expires = mono + left }
+		fake.win.waitingLeader = { key = "other-window", expires = mono + left }
 		assert(not leading(cx))
 		wall -= r(100, 100000)
-		assert(not leading(cx) and fake.kv.waitingLeader.key == "other-window", "wall rollback invalidated a valid lease")
+		assert(not leading(cx) and fake.win.waitingLeader.key == "other-window", "wall rollback invalidated a valid lease")
 		mono += left
 		assert(not leading(cx), "claim acts before a competing claim can settle")
-		assert(fake.kv.waitingLeader.key == "local-window" and leading(cx), "expired lease never handed over")
-		fake.kv.waitingLeader = { key = "other-window", expires = mono + r(31, 1000000) }
-		assert(not leading(cx) and fake.kv.waitingLeader.key == "local-window", "pre-reboot future lease blocked this window")
+		assert(fake.win.waitingLeader.key == "local-window" and leading(cx), "expired lease never handed over")
+		fake.win.waitingLeader = { key = "other-window", expires = mono + r(31, 1000000) }
+		assert(not leading(cx) and fake.win.waitingLeader.key == "local-window", "pre-reboot future lease blocked this window")
 	end)
 
 	prop("card refresh follows view changes and bounded local/full ages [5c3ac22,7a9ddee]", function(r, seed)
@@ -174,7 +174,7 @@ do (function()
 		reads = waitingRuns("card")
 		answer(reads[4], { ok = true, card = { session_id = session, title = "cached", branch = fake.NULL } }, cx)
 		assert(showing(cx):find(branch, 1, true), "cached refresh erased the full card's branch")
-		assert(fake.kv.waitingPoke == nil, "read-only refresh triggered a state-mutating tick")
+		assert(fake.win.waitingPoke == nil, "read-only refresh triggered a state-mutating tick")
 	end)
 
 	prop("pane cards redraw on changed records and close when the record disappears [5c3ac22,7a9ddee]", function(r, seed)

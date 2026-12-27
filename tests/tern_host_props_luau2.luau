@@ -147,7 +147,7 @@ do (function()
 	prop("host leases and lost-pane ack retries ignore wall-clock jumps [ed214ca]", function(r)
 		for _, left in { -r(1, 100), 0, r(1, 30), 31 + r(0, 10000) } do
 			store.waitingTicking = false
-			fake.kv.waitingLeader = { key = "window", expires = mono + left }
+			fake.win.waitingLeader = { key = "window", expires = mono + left }
 			waitingTick()
 			local sent = runs("tick")
 			assert(fake.has(sent[#sent].argv, "--window") == (left > 0 and left <= 30), "lease left=" .. left)
@@ -411,10 +411,10 @@ do (function()
 		local high = low + 2 ^ 44
 		local lowBlock, highBlock = block("agents"), block("agents")
 		blocks[low], blocks[high] = lowBlock, highBlock
-		fake.kv.goto = { pane = high, tab = "history", seq = seed }
+		fake.win.goto = { pane = high, tab = "history", seq = seed }
 		applyGoto()
 		assert(lowBlock.tab == "agents" and highBlock.tab == "history", "navigation matched another pane's low bits")
-		fake.kv.focus = high
+		fake.win.focus = high
 		local lowRow = { provider = "omp", sessionId = "local", ternPane = low }
 		local highRow = { provider = "omp", sessionId = "remote", ternPane = high }
 		assert(focusedKey({ lowRow, highRow }) == recordKey(highRow), "focused session identity discarded remote high bits")

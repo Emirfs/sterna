@@ -1,7 +1,7 @@
 """Runs the Tern plugin's Luau checks with the `luau` CLI.
 
 Each half (tern/host.luau, tern/window.luau) runs as one chunk: the fake
-`tern` (tests/tern_fake.luau) with tern/common.luau, then the half's source,
+`tern` (tests/tern_fake.luau) with the modules in tern/, then the half's source,
 then its checks (tests/tern_<half>_checks.luau), which see the half's
 top-level locals. Each check prints one `ok <name>` or `FAIL <name>: <error>`
 line.
@@ -21,12 +21,10 @@ LUAU = shutil.which("luau")
 
 
 def fake_tern() -> list[str]:
-    """The fake `tern`, then tern/common.luau as the fake's `require` serves it."""
-    common = (ROOT / "tern" / "common.luau").read_text(encoding="utf-8")
-    return [
-        (TESTS / "tern_fake.luau").read_text(encoding="utf-8"),
-        f"fake.common = (function()\n{common}\nend)()",
-    ]
+    """The fake `tern`, then tern/'s modules for the fake's `require`, each run when first required."""
+    modules = [f'fake.modules["./{path.stem}"] = function()\n{path.read_text(encoding="utf-8")}\nend'
+               for path in sorted((ROOT / "tern").glob("*.luau")) if path.stem not in ("host", "window")]
+    return [(TESTS / "tern_fake.luau").read_text(encoding="utf-8"), "\n".join(modules)]
 
 
 @unittest.skipUnless(LUAU, "needs the luau CLI (Arch: pacman -S luau)")
@@ -45,7 +43,7 @@ class TernLuauTests(unittest.TestCase):
         for text in parts:
             starts.append(line)
             line += text.count("\n") + 1
-        where = (f"chunk lines: fake from {starts[0]}, common.luau from {starts[1] + 1}, "
+        where = (f"chunk lines: fake from {starts[0]}, modules from {starts[1]}, "
                  f"{half}.luau from {starts[2]}, checks from {starts[3]}")
         with tempfile.TemporaryDirectory() as folder:
             chunk = Path(folder) / f"{half}_checks.luau"

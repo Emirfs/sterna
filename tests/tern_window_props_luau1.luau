@@ -116,7 +116,7 @@ do (function()
 		local cx = context(draw(1, 500))
 		local command = "omp --resume s" .. draw(1, 999999)
 		local age = draw(-200, 200)
-		fake.kv.waitingLaunches = { [command] = clock.mono - age }
+		fake.win.waitingLaunches = { [command] = clock.mono - age }
 		clock.wall -= draw(1, 1000000)
 		local pane, held = launchTab(cx, command, "/work")
 		local expected = age >= 0 and age < 60
@@ -185,7 +185,7 @@ do (function()
 		if mode == 4 then assert(cx.tabsOpened[1].opts.cwd == a.cwd, "tab opened outside the reserved folder") end
 		if not manual then
 			local expected = if mode >= 4 then "done" else "failed"
-			assert(fake.kv.waitingResumes[a.id].result == expected)
+			assert(fake.win.waitingResumes[a.id].result == expected)
 			if mode == 5 then
 				runActions(cx, true)
 				local acks = matching("sterna_waiting.py", "ack")
@@ -201,7 +201,7 @@ do (function()
 		fake.kv.waitingActions = { a }
 		local future = draw(0, 1) == 1
 		local age = draw(0, 180)
-		fake.kv.waitingResumes = { [a.id] = { blocked = if future then clock.mono + draw(1, 5000) else clock.mono - age, retryAt = clock.mono - draw(1, 20) } }
+		fake.win.waitingResumes = { [a.id] = { blocked = if future then clock.mono + draw(1, 5000) else clock.mono - age, retryAt = clock.mono - draw(1, 20) } }
 		runActions(cx, true)
 		local runs = matching("sterna_focus.py", "--reserve")
 		assert(#runs == 1, "due reservation not retried")
@@ -210,7 +210,7 @@ do (function()
 		local retry = future or age < 120
 		assert(#cx.tabsOpened == 0 and #matching("sterna_waiting.py", "ack") == 0)
 		if retry then
-			local entry = fake.kv.waitingResumes[a.id]
+			local entry = fake.win.waitingResumes[a.id]
 			assert(entry.result == nil, "a temporary block failed immediately")
 			clock.mono += draw(1, 14)
 			runActions(cx, true)
@@ -219,7 +219,7 @@ do (function()
 			runActions(cx, true)
 			assert(#matching("sterna_focus.py", "--reserve") == 2, "did not retry when due")
 		else
-			assert(fake.kv.waitingResumes[a.id].result == "failed" and fake.kv.waitingResumes[a.id].error == why, "expired uncertain owner lost its actionable reason")
+			assert(fake.win.waitingResumes[a.id].result == "failed" and fake.win.waitingResumes[a.id].error == why, "expired uncertain owner lost its actionable reason")
 			runActions(cx, true)
 			local acks = matching("sterna_waiting.py", "ack")
 			assert(#acks == 1 and fake.has(acks[1].argv, "failed") and fake.has(acks[1].argv, "--error=" .. why), "expired block lost its failure or leaked the helper prefix")
@@ -263,7 +263,7 @@ do (function()
 		local a, cx = action(draw), context(draw(1, 500))
 		local age = draw(-100, 200)
 		fake.kv.waitingActions = { a }
-		fake.kv.waitingResumes = { [a.id] = { since = clock.mono - age } }
+		fake.win.waitingResumes = { [a.id] = { since = clock.mono - age } }
 		runActions(cx, true)
 		assert(#matching("sterna_focus.py", "--reserve") == (if age >= 0 and age < 95 then 0 else 1), "wrong recovery at age=" .. age)
 		assert(#cx.tabsOpened == 0 and #matching("sterna_waiting.py", "ack") == 0, "a lost answer pretended to launch")
@@ -274,7 +274,7 @@ do (function()
 		local a, cx = action(draw), context(draw(1, 500))
 		fake.kv.waitingActions = { a }
 		runActions(cx, true)
-		assert(fake.kv.waitingResumes[a.id].since == clock.mono, "pending helper was not durably marked")
+		assert(fake.win.waitingResumes[a.id].since == clock.mono, "pending helper was not durably marked")
 		table.clear(acted)
 		clock.mono += draw(0, 94)
 		runActions(cx, true)
@@ -286,12 +286,12 @@ do (function()
 	generated("only leaders remove outcomes absent from the outbox", function(draw)
 		local cx, entries = context(draw(1, 500)), {}
 		for i = 1, draw(1, 12) do entries["r" .. i] = { result = if i % 2 == 0 then "done" else "failed", error = "reason-" .. i } end
-		fake.kv.waitingActions, fake.kv.waitingResumes = {}, entries
+		fake.kv.waitingActions, fake.win.waitingResumes = {}, entries
 		local before = tern.json.encode(entries)
 		runActions(cx, false)
-		assert(tern.json.encode(fake.kv.waitingResumes) == before, "follower lost durable outcomes")
+		assert(tern.json.encode(fake.win.waitingResumes) == before, "follower lost durable outcomes")
 		runActions(cx, true)
-		assert(fake.kv.waitingResumes == nil, "leader never pruned completed outbox entries")
+		assert(fake.win.waitingResumes == nil, "leader never pruned completed outbox entries")
 	end)
 
 	generated("user-opened cards focus and prefer the pane extension over a stale scan", function(draw)
@@ -390,8 +390,8 @@ do (function()
 		cx.layout.park = function() parked += 1 return true end
 		lead(cx)
 		publishPanes(cx)
-		assert(parked == 0 and #cx.toasts == 0 and fake.kv.waitingLeader == nil, "remote window carried out local work")
-		assert(#fake.kv.waitingPanes.generated.panes == 0, "remote pane IDs escaped to the local daemon")
+		assert(parked == 0 and #cx.toasts == 0 and fake.win.waitingLeader == nil, "remote window carried out local work")
+		assert(#fake.win.waitingPanes.generated.panes == 0, "remote pane IDs escaped to the local daemon")
 		cx.hosts.current = function() return { kind = "local" } end
 		lead(cx)
 		lead(cx) -- the first poll acquires the lease, the next carries leader-only work
@@ -403,13 +403,13 @@ do (function()
 		assert(#other.toasts == 0 and #cx.toasts == n, "new leader repeated the same notifications")
 		fake.kv.waitingActions = {}
 		runActions(cx, true)
-		assert(fake.kv.waitingToasts == nil, "completed notification IDs never retired")
-		fake.kv["waitingTabs:generated"] = { 1 }
+		assert(fake.win.waitingToasts == nil, "completed notification IDs never retired")
+		fake.win["waitingTabs:generated"] = { 1 }
 		local cleared = 0
 		cx.layout.color_tab = function(_, id, color) assert(id == 1 and color == nil) cleared += 1 end
 		cx.session.tabs = function() return { { id = 1, color = "yellow" } } end
 		colorTabs(cx)
-		assert(cleared == 1 and fake.kv["waitingTabs:generated"] == nil, "stale tab color ownership survived its last tab")
+		assert(cleared == 1 and fake.win["waitingTabs:generated"] == nil, "stale tab color ownership survived its last tab")
 	end)
 
 	generated("pane-close events and set-aside requests carry this daemon's scope", function(draw)

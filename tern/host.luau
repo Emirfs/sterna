@@ -1807,7 +1807,7 @@ end
 -- `leading`). A lease runs LEASE_S on os.clock(); one further out is from before
 -- a reboot (or a wall-clock lease of an older build) and counts as none.
 store.windowLeads = function(): boolean
-	local lease = tern.kv.get("waitingLeader")
+	local lease = common.store.get("waitingLeader")
 	local left = if type(lease) == "table" and type(lease.expires) == "number" then lease.expires - os.clock() else 0
 	return left > 0 and left <= store.LEASE_S
 end
@@ -2366,7 +2366,7 @@ local function prune()
 end
 
 local function applyGoto()
-	local g = tern.kv.get("goto")
+	local g = common.store.get("goto")
 	if type(g) ~= "table" or g.seq == store.lastGoto then
 		return
 	end
@@ -2455,7 +2455,7 @@ local function tick()
 				store.loadMenu()
 			end
 		end
-		local poke = tern.kv.get("waitingPoke")
+		local poke = common.store.get("waitingPoke")
 		if poke ~= nil and poke ~= store.lastPoke then
 			store.lastPoke = poke
 			waitingTick()
@@ -2469,8 +2469,9 @@ local function tick()
 		local sidebar = false
 		local clock = os.clock()
 		local shown: { [number]: string } = {}
-		local published = tern.kv.get("waitingPanes")
-		for _, w in (if type(published) == "table" then published else {}) do
+		local published = common.store.get("waitingPanes")
+		local marked: { [string]: string } = {}
+		for key, w in (if type(published) == "table" then published else {}) do
 			if type(w) == "table" and type(w.at) == "number" and w.at <= clock and clock - w.at <= store.LEASE_S then
 				sidebar = sidebar or w.sidebar == true
 				for _, p in (if type(w.panes) == "table" then w.panes else {}) do
@@ -3019,7 +3020,7 @@ local function stateGlyph(r: any, focused: boolean, now: number): Span
 end
 
 local function focusedKey(list: { any }): string?
-	local pane = tonumber(tern.kv.get("focus"))
+	local pane = tonumber(common.store.get("focus"))
 	if not pane then
 		return nil
 	end
@@ -5471,9 +5472,9 @@ function prefs.event(s: Settings, ev: UiEvent)
 	end
 end
 
-local initialGoto = tern.kv.get("goto")
+local initialGoto = common.store.get("goto")
 store.lastGoto = if type(initialGoto) == "table" then initialGoto.seq else nil
-store.lastPoke = tern.kv.get("waitingPoke")
+store.lastPoke = common.store.get("waitingPoke")
 
 -- Which daemon process this is, for `tick --daemon`: Tern's API names none, so it
 -- is the process's pid and start time. A plugin reload keeps them, and so does an

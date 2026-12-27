@@ -2,9 +2,9 @@
 -- and the pane you came from, which the dashboard marks with a ring.
 --
 -- The host half publishes `summary` (widget bar and status data) through
--- `tern.kv`; this half answers with `goto` (switch a dashboard tab, or open its
--- settings dialog) and `focus` (the last focused pane that is not a Sterna
--- block).
+-- `tern.kv`; this half answers through `common.store` with `goto` (switch a
+-- dashboard tab, or open its settings dialog) and `focus` (the last focused
+-- pane that is not a Sterna block). It never sets `tern.kv`: see common.luau.
 --
 -- For sessions set aside it adds the set-aside command, which on an omp pane asks
 -- the omp extension to open its menu and elsewhere shows Tern's own picker, and
@@ -16,7 +16,7 @@
 -- from here; `sterna://request`, from the host, makes this half
 -- take `waitingRequest` up without waiting for the poll.
 --
--- `tern.kv` and `tern.process` belong to the machine each half runs on: a window
+-- `tern.kv`, `common.store` and `tern.process` belong to the machine each half runs on: a window
 -- attached to a remote host runs this half on its own machine, beside another
 -- daemon. Layout work therefore goes through the window API only.
 
@@ -335,7 +335,7 @@ local function toggle(cx: WindowCx, tab: string)
 		closePane(cx, info.pane)
 		return
 	end
-	tern.kv.set("goto", { pane = info.pane, tab = tab, seq = tern.now() })
+	common.store.set("goto", { pane = info.pane, tab = tab, seq = tern.now() })
 	if not info.focused then
 		cx.layout:focus(info.pane)
 	end
@@ -349,7 +349,7 @@ local function openSettings(cx: WindowCx, page: string?)
 		openDashboard(cx, { "agents", "settings", page })
 		return
 	end
-	tern.kv.set("goto", { pane = info.pane, settings = true, page = page, seq = tern.now() })
+	common.store.set("goto", { pane = info.pane, settings = true, page = page, seq = tern.now() })
 	if not info.focused then
 		cx.layout:focus(info.pane)
 	end
@@ -513,8 +513,8 @@ local function remember(cx: WindowCx, pane: number?)
 		return
 	end
 	local info = paneInfo(cx, pane)
-	if info and info.block ~= KIND and info.block ~= CANVAS_KIND and tern.kv.get("focus") ~= pane then
-		tern.kv.set("focus", pane)
+	if info and info.block ~= KIND and info.block ~= CANVAS_KIND and common.store.get("focus") ~= pane then
+		common.store.set("focus", pane)
 	end
 end
 
@@ -564,7 +564,7 @@ local function encodedCommand(text: string): string
 end
 
 -- Resume commands this machine started lately, by when (`waitingLaunches` in
--- `tern.kv`, which every window here shares). One started again before
+-- `common.store`, which every window here shares). One started again before
 -- agents.json lists it would be a second writer of its session file: Resume
 -- pressed while the automatic resume opens it, or the other way round. Times
 -- are os.clock()'s (see LEASE_S): setting the wall clock back can't stretch a
@@ -576,7 +576,7 @@ local LAUNCH_HOLD_S = 60
 -- `command` started within LAUNCH_HOLD_S.
 local function launchTab(cx: WindowCx, command: string, cwd: string?, reveal: Reveal?): (number?, boolean)
 	local now = os.clock()
-	local stored = tern.kv.get("waitingLaunches")
+	local stored = common.store.get("waitingLaunches")
 	local launches: { [string]: number } = {}
 	for c, at in (if type(stored) == "table" then stored else {}) do
 		if type(at) == "number" and at <= now and now - at < LAUNCH_HOLD_S then
@@ -599,7 +599,7 @@ local function launchTab(cx: WindowCx, command: string, cwd: string?, reveal: Re
 	local pane = cx.layout:new_tab({ cwd = cwd, command = line }, reveal)
 	if pane then
 		launches[command] = now
-		tern.kv.set("waitingLaunches", launches)
+		common.store.set("waitingLaunches", launches)
 	end
 	return pane, false
 end
@@ -640,7 +640,7 @@ end
 local function waitingCli(args: { string }, done: (any, string?, WindowCx?) -> ())
 	waitingRead(args, function(data, err, cx)
 		if data then
-			tern.kv.set("waitingPoke", tern.now())
+			common.store.set("waitingPoke", tern.now())
 		end
 		done(data, err, cx)
 	end)
@@ -735,10 +735,10 @@ local CARD_RECAP_PROMPTS = 3
 local cardLive: { [number]: CardLive } = {}
 -- Close when done: the owner panes armed in this window on a working session,
 -- pane id -> session. Per window, as `waitingTabs:` is, so windows never write
--- over each other's. Kept in kv so a reload keeps them; copied by iterating,
--- as the window half gets kv tables protected and table.clone refuses them.
+-- over each other's. Kept in `common.store` so a reload keeps them; copied, as
+-- its values are frozen.
 local function closeWhenDone(cx: WindowCx): { [string]: string }
-	local armed = tern.kv.get("closeWhenDone:" .. cx:window_key())
+	local armed = common.store.get("closeWhenDone:" .. cx:window_key())
 	local copy = {}
 	if type(armed) == "table" then
 		for k, v in armed do
@@ -749,7 +749,7 @@ local function closeWhenDone(cx: WindowCx): { [string]: string }
 end
 
 local function setCloseWhenDone(cx: WindowCx, armed: { [string]: string })
-	tern.kv.set("closeWhenDone:" .. cx:window_key(), if next(armed) ~= nil then armed else nil)
+	common.store.set("closeWhenDone:" .. cx:window_key(), if next(armed) ~= nil then armed else nil)
 end
 
 -- How often an open card reads local files anyway (times, agent state, last
@@ -1480,7 +1480,7 @@ local function focusedTarget(cx: WindowCx): (number?, PaneInfo?)
 	local pane = cx.session:focused()
 	local info = if pane then paneInfo(cx, pane) else nil
 	if info and (info.block == KIND or info.block == CANVAS_KIND) then
-		pane = tonumber(tern.kv.get("focus"))
+		pane = tonumber(common.store.get("focus"))
 		info = if pane then paneInfo(cx, pane) else nil
 	end
 	if pane and info then
@@ -1749,18 +1749,18 @@ end
 
 -- Waiting: the leader window ---------------------------------------------------------
 
--- Holds the lease in `tern.kv`, on os.clock(). A claim acts from the next poll
+-- Holds the lease in `common.store`, on os.clock(). A claim acts from the next poll
 -- on, once a window that claimed at the same moment has overwritten it. A lease
 -- further out than LEASE_S is from before a reboot (the clock starts over) or an
 -- older build's wall-clock one: it counts as none.
 local function leading(cx: WindowCx): boolean
 	local key = cx:window_key()
-	local lease = tern.kv.get("waitingLeader")
+	local lease = common.store.get("waitingLeader")
 	local now = os.clock()
 	local held = type(lease) == "table" and type(lease.expires) == "number" and lease.expires - now <= LEASE_S
 	local mine = held and lease.key == key
 	if not held or lease.expires <= now or (mine and lease.expires - now < LEASE_S - 10) then
-		tern.kv.set("waitingLeader", { key = key, expires = now + LEASE_S })
+		common.store.set("waitingLeader", { key = key, expires = now + LEASE_S })
 	end
 	return mine
 end
@@ -1949,14 +1949,14 @@ local launchingSessions: { [string]: boolean } = {}
 local function reserveThenResume(a: any, state: any, blocked: number?)
 	local id = tostring(a.id)
 	local function store(entry: any)
-		-- kv tables are protected here: copy by iterating.
-		local stored = tern.kv.get("waitingResumes")
+		-- Stored tables are frozen: copy.
+		local stored = common.store.get("waitingResumes")
 		local resumes = {}
 		for key, r in (if type(stored) == "table" then stored else {}) do
 			resumes[key] = r
 		end
 		resumes[id] = entry
-		tern.kv.set("waitingResumes", resumes)
+		common.store.set("waitingResumes", resumes)
 	end
 	local function settle(result: string, err: string?)
 		state.result, state.error, state.sending = result, err, false
@@ -1999,8 +1999,8 @@ local function runActions(cx: WindowCx, leader: boolean)
 	local actions = tern.kv.get("waitingActions")
 	-- A resume isn't idempotent as the other actions are, and `acted` dies with
 	-- a plugin reload or a leader's lease: how each resume went stays in
-	-- `tern.kv` until its action leaves the outbox, however long its ack fails.
-	local stored = tern.kv.get("waitingResumes")
+	-- `common.store` until its action leaves the outbox, however long its ack fails.
+	local stored = common.store.get("waitingResumes")
 	local resumes: { [string]: { result: string?, error: string?, since: number?, blocked: number?, retryAt: number? } } = {}
 	for id, r in (if type(stored) == "table" then stored else {}) do
 		if type(r) == "table" then
@@ -2017,7 +2017,7 @@ local function runActions(cx: WindowCx, leader: boolean)
 	local resumesChanged = false
 	-- A toast a leader showed stays shown when the lead moves on before its ack
 	-- lands: `waitingToasts` keeps its id until its action leaves the outbox.
-	local storedToasts = tern.kv.get("waitingToasts")
+	local storedToasts = common.store.get("waitingToasts")
 	local toasts: { [string]: boolean } = {}
 	for id, shown in (if type(storedToasts) == "table" then storedToasts else {}) do
 		if shown == true then
@@ -2126,10 +2126,10 @@ local function runActions(cx: WindowCx, leader: boolean)
 		end
 	end
 	if resumesChanged then
-		tern.kv.set("waitingResumes", if next(resumes) then resumes else nil)
+		common.store.set("waitingResumes", if next(resumes) then resumes else nil)
 	end
 	if toastsChanged then
-		tern.kv.set("waitingToasts", if next(toasts) then toasts else nil)
+		common.store.set("waitingToasts", if next(toasts) then toasts else nil)
 	end
 end
 
@@ -2150,14 +2150,14 @@ local function colorTabs(cx: WindowCx)
 			end
 		end
 	end
-	local stored = tern.kv.get(tabsKey)
+	local stored = common.store.get(tabsKey)
 	local mine: { [number]: boolean } = {}
 	for _, id in (if type(stored) == "table" then stored else {}) do
 		mine[id] = true
 	end
 	if next(want) == nil and next(mine) == nil then
 		if stored ~= nil then
-			tern.kv.set(tabsKey, nil) -- an older build's empty list
+			common.store.set(tabsKey, nil) -- an older build's empty list
 		end
 		return
 	end
@@ -2178,7 +2178,7 @@ local function colorTabs(cx: WindowCx)
 	table.sort(keep)
 	local keptSig = if #keep > 0 then tern.json.encode(keep) else nil
 	if keptSig ~= (if stored ~= nil then tern.json.encode(stored) else nil) then
-		tern.kv.set(tabsKey, if #keep > 0 then keep else nil)
+		common.store.set(tabsKey, if #keep > 0 then keep else nil)
 	end
 end
 
@@ -2214,7 +2214,7 @@ local function publishPanes(cx: WindowCx)
 	table.sort(parked)
 	local key = cx:window_key()
 	local now = os.clock()
-	local stored = tern.kv.get("waitingPanes")
+	local stored = common.store.get("waitingPanes")
 	local all = if type(stored) == "table" then stored else {}
 	local mine = all[key]
 	if
@@ -2233,7 +2233,7 @@ local function publishPanes(cx: WindowCx)
 			out[k] = w
 		end
 	end
-	tern.kv.set("waitingPanes", out)
+	common.store.set("waitingPanes", out)
 end
 
 tern.on("agent_state", function(ev: AgentStateEvent, _cx: WindowCx)
@@ -2717,7 +2717,7 @@ local function waitingRequest(cx: WindowCx)
 	end
 	lastWaitingRequest = seq
 	if held then
-		tern.kv.set("waitingRequestTaken", seq)
+		common.store.set("waitingRequestTaken", seq)
 	end
 	local args: { string } = {} -- strings only, as the CLI takes them
 	for _, a in (if type(request.args) == "table" then request.args else {}) do
@@ -2810,7 +2810,7 @@ local function waitingRequest(cx: WindowCx)
 		if not target or not shown then
 			-- The window holding it opens it; the host already said when it closed.
 			tern.timer(2000, function(cx3)
-				if cx3 and tern.kv.get("waitingRequestTaken") ~= seq then
+				if cx3 and common.store.get("waitingRequestTaken") ~= seq then
 					if focusError then
 						waitingFailed("focus", focusError, cx3)
 					else
@@ -2949,7 +2949,7 @@ local function railModel(cx: WindowCx, r: any, info: PaneInfo?)
 	local s = summary()
 	local rows = railAgents(cx, s, os.time())
 	local m: any = { agents = rows, pane = r.pane, transparent = not s or s.sidebarTransparent ~= false,
-		colors = not s or s.sidebarColors ~= false, layout = tern.kv.get("sidebarLayout") }
+		colors = not s or s.sidebarColors ~= false, layout = common.store.get("sidebarLayout") }
 	for _, a in rows do
 		if a.pane == r.pane then
 			m.title, m.project = a.title, a.project
@@ -3174,13 +3174,13 @@ local function railEvent(ev, cx: WindowCx)
 	end
 	if ev.ev == "dock" or ev.ev == "size" then
 		-- The sidebar has moved already; this is where it opens next time.
-		local saved = table.clone(tern.kv.get("sidebarLayout") or {})
+		local saved = table.clone(common.store.get("sidebarLayout") or {})
 		if ev.ev == "dock" then
 			saved.left = ev.value == "left"
 		else
 			saved[ev.key] = tonumber(ev.value)
 		end
-		tern.kv.set("sidebarLayout", saved)
+		common.store.set("sidebarLayout", saved)
 		return
 	end
 	if ev.ev == "settings" then
@@ -3290,7 +3290,7 @@ local function toggleRail(cx: WindowCx)
 	-- The sidebar reads its layout only when it mounts; an update never applies it.
 	tern.ui.mount("rail", {
 		ui = "rail", slot = "sidebar.panel", event = railEvent,
-		model = { title = "Session", agents = {}, layout = tern.kv.get("sidebarLayout") },
+		model = { title = "Session", agents = {}, layout = common.store.get("sidebarLayout") },
 		closed = function(reason, err, nextCx)
 			rail = nil
 			if reason == "failed" then
