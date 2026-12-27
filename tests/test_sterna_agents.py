@@ -1912,6 +1912,190 @@ class IncrementalParserTests(unittest.TestCase):
                 replacement.replace(path)
                 self.assertEqual(self.assert_cold_equal(path, provider)["model"], "old-model")
 
+    def entry(self, name, parent, role="user", text="", **extra):
+        message = {"role": role, "content": text or name}
+        if role == "assistant":
+            message["stopReason"] = "stop"
+        return {"type": "message", "id": name, "parentId": parent, "message": message, **extra}
+
+    def branches(self):
+        """A session whose second prompt is about to be abandoned mid-turn."""
+        return [
+            {"type": "session", "id": "sid", "cwd": "/work"},
+            self.entry("ask", None),
+            self.entry("reply", "ask", "assistant"),
+            self.entry("abandoned", "reply"),
+            {"type": "title_change", "id": "named", "parentId": "abandoned", "title": "new title"},
+        ]
+
+    def shown(self, path):
+        info = self.assert_cold_equal(path, "pi")
+        return [turn["text"] for turn in info["recent"]], info["lastPrompt"], info["state"]
+
+    def test_linear_tree_session_reads_each_appended_record_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_jsonl(Path(directory) / "omp.jsonl", self.branches())
+            self.assertEqual(self.shown(path), (["ask", "reply", "abandoned"], "abandoned", "working"))
+            with path.open("a") as output:
+                output.write(jsonl([
+                    {"type": "compaction", "id": "cut", "parentId": "named", "summary": "so far"},
+                    # Usage that arrived late is filed beside the branch.
+                    {"type": "model_usage", "id": "late", "parentId": "reply", "activeLeafId": "cut"},
+                    self.entry("done", "cut", "assistant"),
+                ]))
+            with mock.patch.object(agents, "_parse_record", wraps=agents._parse_record) as parse:
+                agents._transcript_info(str(path), "pi")
+            self.assertEqual(parse.call_count, 2)
+            self.assertEqual(self.shown(path), (["ask", "reply", "abandoned", "done"], "abandoned", "idle"))
+
+    def test_a_jump_shows_only_the_branch_omp_resumes(self):
+        summary = {"type": "branch_summary", "id": "back", "parentId": "reply", "summary": "tried it"}
+        for warm in (True, False):
+            with self.subTest(warm=warm), tempfile.TemporaryDirectory() as directory:
+                path = write_jsonl(Path(directory) / "omp.jsonl", self.branches())
+                if warm:
+                    self.shown(path)
+                with path.open("a") as output:
+                    output.write(jsonl([summary]))
+                self.assertEqual(self.shown(path), (["ask", "reply"], "ask", "idle"))
+                # The title names the session, not the branch it was set on.
+                self.assertEqual(agents._transcript_info(str(path), "pi")["windowTitle"], "new title")
+                with path.open("a") as output:
+                    output.write(jsonl([self.entry("retry", "back")]))
+                with mock.patch.object(agents, "_parse_record", wraps=agents._parse_record) as parse:
+                    agents._transcript_info(str(path), "pi")
+                self.assertEqual(parse.call_count, 1)
+                self.assertEqual(self.shown(path), (["ask", "reply", "retry"], "retry", "working"))
+                # A new root leaves everything before it.
+                with path.open("a") as output:
+                    output.write(jsonl([self.entry("root", None)]))
+                self.assertEqual(self.shown(path), (["root"], "root", "working"))
+
+    def test_active_leaf_id_names_the_branch(self):
+        everything = ["ask", "reply", "abandoned"]
+        for active, expected in (("named", everything), ("reply", ["ask", "reply"]), (None, []),
+                                 ("vanished", everything)):
+            with self.subTest(active=active), tempfile.TemporaryDirectory() as directory:
+                path = write_jsonl(Path(directory) / "omp.jsonl", self.branches())
+                self.shown(path)
+                with path.open("a") as output:
+                    output.write(jsonl([self.entry("side", "ask", "assistant", activeLeafId=active)]))
+                self.assertEqual(self.shown(path)[0], expected)
+                leaf = "named" if active == "vanished" else active
+                with path.open("a") as output:
+                    output.write(jsonl([self.entry("next", leaf)]))
+                self.assertEqual(self.shown(path)[0], [*expected, "next"])
+
+    def test_records_without_parent_links_read_in_file_order(self):
+        rows = self.branches()
+        rows += [self.entry("back", "reply"), self.entry("again", "ask")]
+        for row in rows:
+            row.pop("parentId", None)
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_jsonl(Path(directory) / "pi.jsonl", rows)
+            self.assertEqual(self.shown(path)[0], ["ask", "reply", "abandoned", "back", "again"])
+
+    def test_a_parent_cycle_ends(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_jsonl(Path(directory) / "omp.jsonl", [self.entry("a", "b"), self.entry("b", "a")])
+            self.assertEqual(self.shown(path)[0], ["a", "b"])
+
+    def read_while(self, path, change, times=1):
+        """Read `path`, running `change` as each of the first `times` reads
+        reaches its first new record; also how many reads it took."""
+        parse, fresh_read, reads, pending = agents._parse_record, agents._transcript_entry, [], []
+
+        def read(*args):
+            reads.append(args)
+            pending[:] = [True] if len(reads) <= times else []
+            return fresh_read(*args)
+
+        def record(*args):
+            if pending:
+                pending.clear()
+                change()
+            parse(*args)
+
+        with mock.patch.object(agents, "_transcript_entry", side_effect=read), \
+                mock.patch.object(agents, "_parse_record", side_effect=record):
+            info = agents._transcript_info(str(path), "pi")
+        return [turn["text"] for turn in info["recent"]], len(reads)
+
+    def test_a_file_changed_during_the_read_never_mixes_versions(self):
+        old = [self.entry("ask", None), self.entry("reply", "ask", "assistant")]
+        fresh = [self.entry("new", None, text="other session"), self.entry("more", "new", text="x" * 300)]
+
+        def replace(path):
+            write_jsonl(path.with_suffix(".tmp"), fresh).replace(path)
+
+        def rewrite(path):
+            write_jsonl(path, fresh)
+
+        def truncate(path):
+            write_jsonl(path, fresh[:1])
+
+        def same_size(path):
+            stamp = path.stat().st_mtime_ns + 1_000_000_000
+            path.write_text(path.read_text().replace('"reply"', '"other"'))
+            agents.os.utime(path, ns=(stamp, stamp))
+
+        changes = [(rewrite, ["other session", "x" * 300]), (truncate, ["other session"]),
+                   (same_size, ["ask", "other"])]
+        # Windows refuses to replace a file that is open.
+        if sys.platform != "win32":
+            changes.append((replace, ["other session", "x" * 300]))
+        for change, expected in changes:
+            with self.subTest(change=change.__name__), tempfile.TemporaryDirectory() as directory:
+                agents._TRANSCRIPT_CACHE.clear()
+                path = write_jsonl(Path(directory) / "omp.jsonl", old)
+                self.assertEqual(self.read_while(path, lambda: change(path)), (expected, 2))
+                self.assertEqual(self.shown(path)[0], expected)
+
+    def test_a_file_that_keeps_changing_keeps_the_previous_state(self):
+        old = [self.entry("ask", None), self.entry("reply", "ask", "assistant")]
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_jsonl(Path(directory) / "omp.jsonl", old)
+            self.shown(path)
+            with path.open("a") as output:
+                output.write(jsonl([self.entry("third", "reply")]))
+            versions = iter([[self.entry("b" * 40, None)] * 2, [self.entry("c", None)]])
+            shown = self.read_while(path, lambda: write_jsonl(path, next(versions)), times=2)
+            self.assertEqual(shown, (["ask", "reply"], 2))
+            self.assertEqual(self.shown(path)[0], ["c"])
+
+    def test_an_append_during_the_read_needs_no_second_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_jsonl(Path(directory) / "omp.jsonl", [self.entry("ask", None)])
+
+            def append(name, parent):
+                with path.open("a") as output:
+                    output.write(jsonl([self.entry(name, parent)]))
+
+            self.assertEqual(self.read_while(path, lambda: append("two", "ask")), (["ask"], 1))
+            self.assertEqual(self.read_while(path, lambda: append("three", "two")), (["ask", "two"], 1))
+            self.assertEqual(self.shown(path)[0], ["ask", "two", "three"])
+
+    def test_a_saved_branch_resumes_and_a_damaged_one_is_read_again(self):
+        rows = [*self.branches(), {"type": "branch_summary", "id": "back", "parentId": "reply"}]
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_jsonl(Path(directory) / "omp.jsonl", rows)
+            before = self.shown(path)
+            saved = json.dumps(agents._TRANSCRIPT_CACHE)
+            self.assertNotIn("abandoned", saved)
+            with path.open("a") as output:
+                output.write(jsonl([self.entry("retry", "back")]))
+            for leaf, resumed in (("back", True), (None, False), ("x" * 5000, False)):
+                with self.subTest(leaf=str(leaf)[:10]):
+                    agents._TRANSCRIPT_CACHE.clear()
+                    agents._TRANSCRIPT_CACHE.update(json.loads(saved))
+                    entry = next(iter(agents._TRANSCRIPT_CACHE.values()))
+                    self.assertEqual(entry["state"]["leaf"], "back")
+                    entry["state"]["leaf"] = leaf
+                    with mock.patch.object(agents, "_json_record", wraps=agents._json_record) as read:
+                        agents._transcript_info(str(path), "pi")
+                    self.assertEqual(read.call_count == 1, resumed)
+                    self.assertEqual(self.shown(path)[0], [*before[0], "retry"])
+
     def test_a_long_tool_run_collapses_into_one_turn_and_noise_keeps_the_last_prompt(self):
         tools = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "bash"}]},
                   "timestamp": index + 1} for index in range(5000)]

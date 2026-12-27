@@ -129,7 +129,8 @@ _TRANSCRIPT_CACHE: dict = {}
 _CACHE_ACTIVE: set[str] | None = None
 # 2: Claude transcripts record their session id, folder and state.
 # 3: omp replies keep omp-stretch short forms, not the markup.
-_CACHE_VERSION = 3
+# 4: pi and omp entries carry the leaf of the branch the state was read from.
+_CACHE_VERSION = 4
 
 
 # ---------------------------------------------------------------------------
@@ -682,7 +683,11 @@ def _session_id(value) -> str:
 def _parser_state() -> dict:
     return {"sessionId": "", "cwd": "", "windowTitle": "", "model": "",
             "state": "working", "last_real": "", "last_any": "", "recap": "",
-            "recap_stale": False, "peek": []}
+            "recap_stale": False, "peek": [], "leaf": ""}
+
+
+# pi and omp records about the whole session, whichever branch they sit on.
+_PI_SESSION_TYPES = ("title", "title_change", "session", "session-meta", "session-start", "meta")
 
 
 def _parse_record(provider: str, state: dict, rec: dict) -> None:
@@ -755,7 +760,7 @@ def _parse_record(provider: str, state: dict, rec: dict) -> None:
         if t == "model_change":
             state["model"] = _record_model(rec) or state["model"]
             return
-        if t in ("title", "title_change", "session", "session-meta", "session-start", "meta"):
+        if t in _PI_SESSION_TYPES:
             state["windowTitle"] = _text(rec.get("title")).strip()[:4096] or state["windowTitle"]
             if t not in ("title", "title_change"):
                 state["sessionId"] = _session_id(rec.get("id")) or state["sessionId"]
@@ -819,72 +824,194 @@ def _valid_parser_state(state) -> bool:
     return True
 
 
+def _tree_link(rec: dict) -> tuple[str, str, str] | None:
+    """(id, parent id, id of the leaf it selects) of a pi or omp tree entry,
+    "" standing for null; None for a record outside the tree. An entry selects
+    itself unless omp wrote it beside the active branch, whose leaf it then
+    names in `activeLeafId`."""
+    entry_id = _session_id(rec.get("id"))
+    if not entry_id or "parentId" not in rec or rec.get("type") == "session":
+        return None
+    leaf = _text(rec["activeLeafId"]) if "activeLeafId" in rec else entry_id
+    return entry_id, _text(rec["parentId"]), leaf
+
+
+def _parse_tree_record(state: dict, rec: dict) -> bool:
+    """Parse a pi or omp record that keeps to the branch `state` was read
+    from; False when it moves the session to another one."""
+    link = _tree_link(rec)
+    if link:
+        entry_id, parent, leaf = link
+        if leaf != entry_id and leaf == state["leaf"]:
+            if rec.get("type") not in _PI_SESSION_TYPES:
+                return True
+        elif leaf != entry_id or parent != state["leaf"]:
+            return False
+        else:
+            state["leaf"] = entry_id
+    _parse_record("pi", state, rec)
+    return True
+
+
+def _json_record(raw: bytes) -> dict | None:
+    try:
+        rec = json.loads(raw)
+    # Nesting past the recursion limit raises RecursionError.
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _branch_state(source, end: int) -> dict:
+    """Parser state of the branch a pi or omp transcript resumes, from its
+    first `end` bytes. As in omp, the last tree entry picks the leaf, and a
+    leaf that is gone gives way to the newest entry that selected itself."""
+    entries: dict[str, tuple[str, int]] = {}
+    shown = set()
+    leaf = own_leaf = ""
+    source.seek(0)
+    offset = 0
+    while offset < end:
+        raw = source.readline(end - offset)
+        if not raw:
+            break
+        rec = _json_record(raw)
+        if rec is not None:
+            link = _tree_link(rec)
+            if link:
+                entry_id, parent, leaf = link
+                entries[entry_id] = parent, offset
+                if leaf == entry_id:
+                    own_leaf = entry_id
+            if not link or rec.get("type") in _PI_SESSION_TYPES:
+                shown.add(offset)
+        offset += len(raw)
+    if leaf and leaf not in entries:
+        leaf = own_leaf
+    state = _parser_state()
+    state["leaf"] = leaf
+    # Popping each entry ends the walk on a parent cycle too.
+    while link := entries.pop(leaf, None):
+        leaf, offset = link
+        shown.add(offset)
+    for offset in sorted(shown):
+        source.seek(offset)
+        rec = _json_record(source.readline(end - offset))
+        if rec is not None:
+            _parse_record("pi", state, rec)
+    return state
+
+
+_TAIL_BYTES = 4096
+
+
+def _digest_bytes(source, digest, count: int) -> bytes | None:
+    """Feed the next `count` bytes to `digest` and return the last
+    `_TAIL_BYTES` of them; None when the file ends first."""
+    tail = b""
+    while count:
+        chunk = source.read(min(count, 1024 * 1024))
+        if not chunk:
+            return None
+        digest.update(chunk)
+        count -= len(chunk)
+        tail = (chunk if len(chunk) >= _TAIL_BYTES else tail + chunk)[-_TAIL_BYTES:]
+    return tail
+
+
+def _file_stamp(stat) -> tuple[list[int], list[int]]:
+    return [stat.st_dev, stat.st_ino], [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+def _only_appended(path: str, stamp: tuple, start: int, tail: bytes, digest, end: int, expected: str) -> bool:
+    """True when the file read since `stamp` is unchanged or only grew. The
+    bytes before `start` matched the saved digest, so of those only `tail` is
+    compared: a rewrite that grew the file moves them. `digest` covers them,
+    and `expected` everything up to `end`."""
+    # A new handle: `source` may answer from its buffer, or be a replaced file.
+    with open(path, "rb") as source:
+        now = _file_stamp(os.fstat(source.fileno()))
+        if now == stamp:
+            return True
+        if now[0] != stamp[0] or now[1][0] <= stamp[1][0]:
+            return False
+        source.seek(start - len(tail))
+        return (source.read(len(tail)) == tail
+                and _digest_bytes(source, digest, end - start) is not None
+                and digest.hexdigest() == expected)
+
+
+def _transcript_entry(path: str, provider: str, cached: dict) -> dict | None:
+    """The cache entry for a transcript as it is now, or None when it was
+    rewritten, truncated or replaced during the read."""
+    tree = provider not in ("claude", "codex")
+    with open(path, "rb") as source:
+        stamp = identity, signature = _file_stamp(os.fstat(source.fileno()))
+        size = signature[0]
+        known = cached.get("provider") == provider and cached.get("identity") == identity
+        saved = cached.get("state")
+        if known and cached.get("signature") == signature and _valid_parser_state(saved):
+            return cached
+        offset = cached.get("offset", 0)
+        digest = hashlib.sha256()
+        tail = None
+        if known and type(offset) is int and 0 <= offset <= size and _valid_parser_state(saved):
+            tail = _digest_bytes(source, digest, offset)
+        if tail is not None and digest.hexdigest() == cached.get("digest"):
+            state = json.loads(json.dumps(saved))
+        else:
+            state, offset, tail = _parser_state(), 0, b""
+            source.seek(0)
+            digest = hashlib.sha256()
+        start, start_digest = offset, digest.copy()
+        jumped = False
+        while offset < size:
+            raw = source.readline(size - offset)
+            if not raw.endswith(b"\n"):
+                break
+            offset += len(raw)
+            digest.update(raw)
+            rec = None if jumped else _json_record(raw)
+            if rec is None:
+                continue
+            if tree:
+                jumped = not _parse_tree_record(state, rec)
+            else:
+                _parse_record(provider, state, rec)
+        if jumped:
+            state = _branch_state(source, offset)
+    read = digest.hexdigest()
+    if not _only_appended(path, stamp, start, tail, start_digest, offset, read):
+        return None
+    return {"provider": provider, "identity": identity, "signature": signature,
+            "offset": offset, "digest": read, "state": state}
+
+
 def _read_transcript(path: str, provider: str) -> dict:
     """Resume at the last complete line; retain normalized state, never rows.
 
     A prefix digest detects even an in-place rewrite in the middle of a file.
     Prefix verification streams bytes without decoding or parsing old JSON.
     This deliberately favors rewrite correctness over sampled fingerprints.
+    A file that changes under two reads in a row keeps its previous state.
     """
     key = str(Path(path).absolute())
     if _CACHE_ACTIVE is not None:
         _CACHE_ACTIVE.add(key)
     cached = _TRANSCRIPT_CACHE.get(key, {})
     cached = cached if isinstance(cached, dict) else {}
-    state = _parser_state()
     try:
-        with open(path, "rb") as source:
-            stat = os.fstat(source.fileno())
-            identity = [stat.st_dev, stat.st_ino]
-            signature = [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
-            if (cached.get("provider") == provider and cached.get("identity") == identity
-                    and cached.get("signature") == signature
-                    and _valid_parser_state(cached.get("state"))):
-                return cached["state"]
-            offset = cached.get("offset", 0)
-            digest = hashlib.sha256()
-            valid = (cached.get("provider") == provider and cached.get("identity") == identity
-                     and type(offset) is int and 0 <= offset <= stat.st_size)
-            if valid:
-                remaining = offset
-                while remaining:
-                    chunk = source.read(min(remaining, 1024 * 1024))
-                    if not chunk:
-                        valid = False
-                        break
-                    digest.update(chunk)
-                    remaining -= len(chunk)
-                valid = valid and digest.hexdigest() == cached.get("digest")
-            if valid:
-                saved_state = cached.get("state")
-                valid = _valid_parser_state(saved_state)
-            if valid:
-                state = json.loads(json.dumps(saved_state))
-            else:
-                offset = 0
-                source.seek(0)
-                digest = hashlib.sha256()
-            while source.tell() < stat.st_size:
-                raw = source.readline(stat.st_size - source.tell())
-                if not raw.endswith(b"\n"):
-                    break
-                offset += len(raw)
-                digest.update(raw)
-                try:
-                    rec = json.loads(raw)
-                # Nesting past the recursion limit raises RecursionError.
-                except (ValueError, UnicodeError, RecursionError):
-                    continue
-                if isinstance(rec, dict):
-                    _parse_record(provider, state, rec)
-            _TRANSCRIPT_CACHE[key] = {
-                "provider": provider, "identity": identity, "signature": signature, "offset": offset,
-                "digest": digest.hexdigest(), "state": state,
-            }
+        entry = _transcript_entry(path, provider, cached) or _transcript_entry(path, provider, cached)
     except (OSError, ValueError, TypeError, KeyError):
         _TRANSCRIPT_CACHE.pop(key, None)
         return _parser_state()
-    return state
+    if entry:
+        _TRANSCRIPT_CACHE[key] = entry
+        return entry["state"]
+    saved = cached.get("state")
+    if cached.get("provider") == provider and _valid_parser_state(saved):
+        return saved
+    return _parser_state()
 
 
 def _transcript_info(path: str, provider: str) -> dict:
@@ -2941,7 +3068,8 @@ def _saved_write_is_newer(
 # installed would overwrite a newer one's sweep with its own (`_locked_sweep`).
 # 2: omp and pi peek turns hold omp-stretch short forms, not the markup.
 # 3: a Tern pane names an omp's session only by reports that carry no pid.
-WRITER_REVISION = 3
+# 4: omp and pi prompts, state and turns follow only the branch the agent resumes.
+WRITER_REVISION = 4
 
 
 class _NewerWriter(Exception):
