@@ -8,6 +8,8 @@
 - The sidebar and Agents list mark agents that finished or failed in a tab you weren't viewing.
 - Sidebar and Agents rows show the pull request of the session's branch and its checks.
 - History searches whole omp, Claude Code, Codex and pi conversations and shows the matching text.
+- Agents and History rows in Tern end with the desktop number as a chip.
+- Settings choose what Tern's Agents and History rows show, from pull request to desktop number.
 
 ### Fixes
 

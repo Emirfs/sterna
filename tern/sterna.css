@@ -95,6 +95,10 @@
 	.sf-item-value .sf-t-info {
 		color: #a78bfa;
 	}
+	/* Past Tern's 40%, a long pull request number would push out the desktop chip. */
+	.sf-item:is([data-role='sterna.agent'], [data-role='sterna.old']) > .sf-item-value {
+		max-width: 60%;
+	}
 
 	/* While filtering: where the row matched, in an inset panel under it like the open conversation. */
 	[data-role='sterna.snippet'] {

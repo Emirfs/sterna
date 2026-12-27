@@ -142,6 +142,11 @@ local DEFAULTS = {
 	includeUntracked = true,
 	includeNonTern = false,
 	hideOld = false,
+	-- Columns of the Agents and History lists.
+	listPr = true,
+	listModel = true,
+	listTerminal = false,
+	listDesktop = true,
 	sidebarTransparent = true,
 	sidebarColors = true,
 	sidebarRecaps = true,
@@ -3087,12 +3092,29 @@ local function turnNodes(r: any): { Node }
 	return out
 end
 
-local function desktopSpan(d: any): Span
-	local desk = str(d)
-	if desk == "" then
-		return ui.span("   ", "dim")
+-- The end of a row: its branch's pull request (`live` rows only) and the columns the settings show, its age,
+-- and its Plasma desktop as a chip like the applet's (blank when unknown, so the ages line up).
+local function columnSpans(r: any, modelWidth: number, live: boolean, age: Span): { Span }
+	local spans = {}
+	local pr = if live and setting("listPr") then store.prs.byCwd[str(r.cwd)] else nil
+	if pr then
+		local glyph = ({ passing = " ✓", failing = " ✗", pending = " ◔" } :: any)[pr.checks or ""] or ""
+		local failed = pr.checks == "failing" and (pr.state == "open" or pr.state == "draft")
+		table.insert(spans, ui.span("#" .. pr.number .. glyph .. "  ", if failed then "error" else "muted"))
 	end
-	return ui.span(pad(desk, 3), "dim")
+	if setting("listModel") then
+		table.insert(spans, ui.span(pad(modelName(r.model), modelWidth), vendorToken(r.model)))
+	end
+	if live and setting("listTerminal") then
+		table.insert(spans, ui.span(pad(str(r.host), 7), "muted"))
+	end
+	table.insert(spans, age)
+	if setting("listDesktop") then
+		local desktop = str(r.desktop)
+		table.insert(spans, ui.span(" "))
+		table.insert(spans, if desktop == "" then ui.span("  ") else ui.span(desktop, "key"))
+	end
+	return spans
 end
 
 local STATE_TONE = { working = "success", blocked = "error", untracked = "info" }
@@ -3644,15 +3666,12 @@ local function agentItem(b: Block, r: any, focused: boolean, now: number, q: str
 		table.insert(label, ui.span("  " .. l, store.labelTones[l] or "muted"))
 	end
 	local idleFor = now - (tonumber(val(r.stateChangedAt)) or now)
+	local value = columnSpans(r, 15, true,
+		ui.span(string.format("%4s", ageFrom(r.stateChangedAt, now)), ageToken(r.stateChangedAt, now, 900000, 86400000)))
 	return ui.node("item", {
 		key = recordKey(r),
 		label = label,
-		value = {
-			ui.span(pad(modelName(r.model), 15), vendorToken(r.model)),
-			ui.span(pad(str(r.host), 7), "muted"),
-			desktopSpan(r.desktop),
-			ui.span(string.format("%4s", ageFrom(r.stateChangedAt, now)), ageToken(r.stateChangedAt, now, 900000, 86400000)),
-		},
+		value = value,
 		icon = AGENT_ICONS[str(r.provider)] or "terminal",
 		tone = STATE_TONE[str(r.state)],
 		role = if r.state == "idle" and idleFor > 86400000 then "sterna.old" else "sterna.agent",
@@ -3662,15 +3681,13 @@ end
 local function historyItem(b: Block, r: any, now: number, q: string): Node
 	local title = highlighted(fieldText(r, labelField(r)), q)
 	local launchable = LAUNCH_HOSTS[str(r.host)] and str(r.resumeCommand) ~= ""
+	local value = columnSpans(r, 14, false,
+		ui.span(string.format("%4s ", ageFrom(r.lastSeenAt, now)), ageToken(r.lastSeenAt, now, 3600000, 86400000)))
 	return ui.node("item", {
 		key = recordKey(r),
 		label = title,
 		detail = cwdLabel(r.cwd),
-		value = {
-			ui.span(pad(modelName(r.model), 14), vendorToken(r.model)),
-			ui.span(string.format("%4s ", ageFrom(r.lastSeenAt, now)), ageToken(r.lastSeenAt, now, 3600000, 86400000)),
-			desktopSpan(r.desktop),
-		},
+		value = value,
 		icon = AGENT_ICONS[str(r.provider)] or "terminal",
 		hint = if b.sel == recordKey(r) and launchable then { "enter" } else nil,
 		role = "sterna.history",
@@ -4901,6 +4918,14 @@ for _, row in {
 		hint = "Show agents from other recognized hosts in Agents and History on Linux and macOS. Focus requires a supported host route." },
 	{ id = "includeUntracked", page = "agents", section = "Live sessions", label = "Include untracked agents",
 		hint = "Show processes without a hook sentinel." },
+	{ id = "listPr", page = "agents", section = "List columns", label = "Pull request",
+		hint = "Show in Agents the pull request of each session's branch and its checks. Needs a logged-in gh." },
+	{ id = "listModel", page = "agents", section = "List columns", label = "Model",
+		hint = "Show each session's model in Agents and History." },
+	{ id = "listTerminal", page = "agents", section = "List columns", label = "Terminal",
+		hint = "Show in Agents where each session runs, such as tern or kitty." },
+	{ id = "listDesktop", page = "agents", section = "List columns", label = "Desktop number",
+		hint = "Show the Plasma virtual desktop of each session's window in Agents and History." },
 	{ id = "historyLimit", page = "agents", section = "History", label = "Recently closed sessions",
 		hint = "Show 10–1000 closed sessions in History. Search still includes older sessions. Restarts are listed separately.", kind = "number" },
 	{ id = "sidebarTransparent", page = "sidebar", section = "Appearance", label = "Transparent background",

@@ -99,6 +99,49 @@ do (function()
 		assert(fake.kv.sidebarRows[1].title == "Another title" and not fake.kv.sidebarRows[1].summary)
 	end)
 
+	check("the Agents list shows live windows' marks and the columns the settings choose", function()
+		fresh()
+		scan({ { host = "tern", ternPane = 3, sessionId = "a", state = "idle", windowTitle = "T", model = "claude-opus-5", desktop = "4" } })
+		local rendered = 0
+		table.clear(blocks)
+		blocks[7] = { tab = "agents", cx = { render = function() rendered += 1 end } }
+		local function item(): any
+			return agentItem({} :: any, store.agents.agents[1], false, os.time() * 1000, "")
+		end
+		local function row()
+			return fake.text(item())
+		end
+		local function chip(): string?
+			for _, s in item().args[2].value do
+				if s.args[2] == "key" then
+					return s.args[1]
+				end
+			end
+			return nil
+		end
+		fake.win["finishedMarks:w"] = { ["3"] = "failed" }
+		fake.win["finishedMarks:gone"] = { ["3"] = "done" }
+		fake.win.waitingPanes = { w = { at = os.clock(), panes = { 3 } }, gone = { at = os.clock() - 31, panes = { 3 } } }
+		rendered = 0
+		tick()
+		assert(rendered > 0 and string.find(row(), "✗", 1, true), "no failed mark: " .. row())
+		store.agents.agents[1].state = "working"
+		assert(not string.find(row(), "✗", 1, true), "a working agent shows its old mark")
+		store.agents.agents[1].state = "idle"
+		fake.win["finishedMarks:w"] = nil
+		tick()
+		assert(not string.find(row(), "✗", 1, true), "a cleared mark stayed")
+		assert(string.find(row(), "opus-5", 1, true) and not string.find(row(), "tern   ", 1, true)
+			and chip() == "4", "default columns: " .. row())
+		store.agents.agents[1].desktop = ""
+		assert(chip() == nil, "an unknown desktop draws an empty chip")
+		store.agents.agents[1].desktop = "4"
+		fake.kv.settings = { listModel = false, listTerminal = true, listDesktop = false }
+		assert(not string.find(row(), "opus-5", 1, true) and string.find(row(), "tern   ", 1, true)
+			and chip() == nil, "chosen columns: " .. row())
+		table.clear(blocks)
+	end)
+
 	check("the window's goto and focus reach the host through its own files", function()
 		fresh()
 		local rendered = 0
@@ -165,6 +208,30 @@ do (function()
 		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = false } }
 		tick()
 		assert(#fake.runsOf("sterna_prs.py") == 3, "a closed sidebar asked GitHub")
+	end)
+
+	check("an open Agents list looks up and shows its sessions' pull requests unless the setting is off", function()
+		fresh()
+		fake.panes = { { pane = 7 } }
+		fake.kv.settings = { listPr = false }
+		scan({ prAgent(1, "/src/a") })
+		blocks[7] = { tab = "agents", cx = { render = function() end } } :: any
+		tick()
+		assert(#fake.runsOf("sterna_prs.py") == 0, "the setting is off")
+		fake.kv.settings = { listPr = true }
+		tick()
+		local runs = fake.runsOf("sterna_prs.py")
+		assert(#runs == 1 and fake.has(runs[1].argv, "/src/a"), "not looked up")
+		assert(not fake.answer(runs[1], { stdout = fake.json({ at = 1, prs = {
+			["/src/a"] = { number = 7, state = "draft", checks = "failing", url = "https://github.com/o/r/pull/7", title = "Fix" },
+		} }) }))
+		local function row(): string
+			return fake.text(agentItem({} :: any, store.agents.agents[1], false, 1000, ""))
+		end
+		assert(string.find(row(), "#7 ✗", 1, true), row())
+		fake.kv.settings = { listPr = false }
+		assert(not string.find(row(), "#7", 1, true), row())
+		table.clear(blocks)
 	end)
 
 	check("a sidebar row carries its folder's pull request, and a change republishes", function()
