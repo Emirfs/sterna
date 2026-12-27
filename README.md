@@ -500,18 +500,6 @@ Build and test with `cmake -S . -B build -DSTERNA_BUILD_TESTS=ON`,
 with `python tests/run.py` (parallel, slowest tests first; `-j N` sets the
 workers, `--durations N` lists the slowest, names narrow it).
 
-The Tern captures use a private daemon and a scratch home. The main demo
-and screenshots need Linux, Bubblewrap and the `tern`, `omp`, `codex` and
-`claude` binaries on `PATH`. Each client resumes a fictional transcript
-without network access. The Waiting demo uses omp with a local scripted model.
-
-```sh
-uv run film/take_kde.py && uv run film/compose.py kde
-headless-gui -- uv run film/take_tern.py && uv run film/compose.py tern
-headless-gui -- uv run film/take_waiting.py && uv run film/compose.py waiting
-headless-gui -- uv run film/shoot_tern.py
-```
-
 ## License
 
 MIT. See [`LICENSE`](LICENSE). Provider logos under `contents/icons/` are
