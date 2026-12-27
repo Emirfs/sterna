@@ -4,7 +4,7 @@
 
 ### Features
 
-- In Tern, turn on **Show remaining quota** under **Sterna Settings → Usage** to see what's left in the Usage tab and widget bar.
+- In Tern, turn on **Show remaining quota** under **Sterna Settings → Usage** to see what's left in the Usage tab and widget bar. (#4 by @junghoon-vans)
 - The sidebar and Agents list mark agents that finished or failed in a tab you weren't viewing.
 - Sidebar and Agents rows show the pull request of the session's branch and its checks.
 - History searches whole omp, Claude Code, Codex and pi conversations and shows the matching text.
@@ -13,8 +13,8 @@
 
 ### Fixes
 
-- In a Tern window on another machine, clicking omp's status row opens that host's dashboard on Waiting, or focuses it if already open, instead of looking the session up on the wrong machine.
-- Dashboard buttons that need a Tern window on the machine Sterna runs on say so when that machine has none open, instead of doing nothing or making Windows offer the Microsoft Store.
+- In a Tern window on another machine, clicking omp's status row opens that host's dashboard on Waiting, or focuses it if already open, instead of looking the session up on the wrong machine. (#2 by @camjac251)
+- Dashboard buttons that need a Tern window on the machine Sterna runs on say so when that machine has none open, instead of doing nothing or making Windows offer the Microsoft Store. (#2 by @camjac251)
 - Waiting resumes, Close when done and the sidebar layout stay saved while agents update.
 - After `/tree` in omp or pi, the peek, last prompt and search follow the branch you continue.
 
@@ -64,7 +64,7 @@
 - omp shows each set-aside tool call and its result as one readable line.
 - Tern tints working, blocked and waiting rows again, and the session card's outcome banner.
 - Tern's dashboard tabs show each count once, in orange when it needs you.
-- The agent list keeps updating after the dashboard closes.
+- The agent list keeps updating after the dashboard closes. (#1 by @camjac251)
 
 ### Docs
 
