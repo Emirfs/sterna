@@ -343,6 +343,66 @@ do (function()
 		assert(fake.kv.sidebarRows[1].summary == "Review notes")
 	end)
 
+	check("remaining quota updates the dashboard and widgets without fetching", function()
+		fresh()
+		local now = os.time()
+		store.usage = { providers = {
+			{ id = "claude", ok = true, primary = { windowMinutes = 300, usedPercent = 0 },
+				secondary = { windowMinutes = 10080, usedPercent = 40 } },
+			{ id = "codex", ok = true, secondary = { windowMinutes = 10080, usedPercent = 100 } },
+			{ id = "openrouter", ok = true, balanceText = "$12.50 left" },
+		} }
+		publishSummary()
+		assert(fake.kv.summary.usage.claude.text == "0% · 40%")
+		assert(fake.kv.summary.usage["codex-7d"].text == "7d 100%")
+		local s = prefs.new(fakeBlock().cx, "usage")
+		prefs.event(s, { ev = "change", item = "remainingQuota", value = true })
+		local usage = fake.kv.summary.usage
+		assert(usage.claude.text == "100% · 60% left" and usage.claude.value == 1)
+		assert(usage["codex-7d"].text == "7d 0% left" and usage["codex-7d"].value == 0)
+		assert(usage["codex-7d"].tone == "error" and usage.openrouter.text == "$12.50 left")
+		local dashboard = "\n" .. fake.text(providerCards(store.usage, now)) .. "\n"
+		for _, caption in { "100% left", "60% left", "0% left" } do
+			assert(dashboard:find("\n" .. caption .. "\n", 1, true), "missing dashboard caption: " .. caption)
+		end
+		assert(dashboard:find("not started", 1, true), "display mode changed the reset status")
+		assert(#fake.runsOf("sterna_fetch.py") == 0)
+		assert(saveSetting(s, SETTINGS_BY_ID.remainingQuota, nil))
+		assert(fake.kv.summary.usage.claude.text == "0% · 40%")
+	end)
+
+	check("remaining quota flips a bar's fill and pace mark and drops its recent part", function()
+		fresh()
+		local now = os.time()
+		local w = { windowMinutes = 300, usedPercent = 40, resetsAt = os.date("!%Y-%m-%dT%H:%M:%SZ", now + 13500),
+			recent = { hours = 1, consumedPercent = 10 } }
+		local function meter(): any
+			local found
+			local function walk(v: any)
+				if type(v) ~= "table" then
+					return
+				end
+				if v.ui == "node" and v.args[1] == "meter" then
+					found = v.args[2]
+					return
+				end
+				for _, x in v do
+					walk(x)
+				end
+			end
+			walk((windowRow("k", "5h", w, now, false, nil, "")))
+			return assert(found, "no meter in the row")
+		end
+		local used = meter()
+		assert(used.value == 0.4 and math.abs(used.marks[1].at - 0.25) < 1e-9 and #used.parts == 2)
+		fake.kv.settings = { remainingQuota = true }
+		local left = meter()
+		assert(left.value == 0.6, "the fill shows used quota")
+		assert(math.abs(left.marks[1].at - 0.75) < 1e-9, "the pace mark sits at the used position")
+		assert(left.parts == nil and left.tone ~= nil, "recent use drawn as remaining quota")
+		assert(left.marks[1].tone == used.marks[1].tone, "display mode changed the pace warning")
+	end)
+
 	check("prefs: provider rows follow detected; toggling writes disabledProviders", function()
 		fresh("d1")
 		local s = prefs.new(fakeBlock().cx, "providers")
