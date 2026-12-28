@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.2.1 (2026-12-28)
+
 ### Fixes
 
 - Sessions in panes that Tern hibernated stay in Agents, marked asleep.
