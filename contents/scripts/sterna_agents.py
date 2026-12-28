@@ -43,7 +43,7 @@ import tempfile
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple
 from urllib.parse import unquote
 
 import history_search
@@ -2000,9 +2000,10 @@ def _session_host(pid: int, windows: dict[str, list[int]]) -> tuple[str, list[in
     return "tern", [pid, *(p for p in windows["tern"] if p != pid)]
 
 
-def _build_records(previous: list[dict] | None = None) -> list[dict]:
+def _build_records(previous: list[dict] | None = None, closed: list[dict] | None = None) -> list[dict]:
     """Sweep all known providers, return the per-session records. `previous`
-    holds this boot's last records, whose Tern panes may sleep now."""
+    holds this boot's last records, whose Tern panes may sleep now, and `closed`
+    the History rows, whose panes a restarted Tern may hold asleep."""
     records: list[dict] = []
     now_ms = int(time.time() * 1000)
     windows: dict[str, list[int]] = {}
@@ -2062,7 +2063,7 @@ def _build_records(previous: list[dict] | None = None) -> list[dict]:
         for r in records
     ]
     _attach_omp_recaps([r for r in records if r["provider"] == "omp"], keep_stale=True)
-    _mark_tern_panes(records, previous or [])
+    _mark_tern_panes(records, previous or [], closed or [])
     return records
 
 
@@ -2105,32 +2106,66 @@ def _attach_omp_recaps(
                 record["recapStale"] = stale
 
 
-def _tern_panes(socket: str) -> tuple[dict[int, str], dict[int, str], dict[int, bool] | None]:
-    """Three maps from one `tern ls`: each Tern session's visible pane to the
-    session name, which a Tern window shows as its caption; every pane in
-    a tab to the session holding it; and every pane, set aside ones too, to
-    whether it hibernates: empty when no Tern runs, None when it didn't answer
-    in time or made no sense. The visible tab is the one Tern's first window
-    shows, else a session's only tab; the pane is that tab's focused block."""
-    env = dict(os.environ, TERN_DAEMON_SOCKET=socket) if socket else None
-    try:
-        proc = subprocess.run(
-            [tern_bin() or "tern", "ls", "--json"], capture_output=True, text=True,
-            timeout=3.0, check=False, env=env,
-        )
-        if proc.returncode != 0:
-            return {}, {}, {}
-        data = json.loads(proc.stdout)
-    except OSError:
-        return {}, {}, {}
-    except (subprocess.TimeoutExpired, json.JSONDecodeError):
-        return {}, {}, None
-    sessions = data.get("sessions") if isinstance(data, dict) else None
-    if not isinstance(sessions, list):
-        return {}, {}, None
+def tern_env(socket: str, pane: int | str) -> dict[str, str] | None:
+    """The environment in which a `tern` command reaches `pane` on the daemon at
+    `socket`, or on the default one. A command works on one Tern window's
+    sessions, and picks the window holding the pane it seems to run in, else the
+    first; it takes a pane's word only together with its daemon's socket."""
+    if pane == "":
+        return None
+    env = dict(os.environ, TERN_PANE=str(pane))
+    if socket:
+        env["TERN_DAEMON_SOCKET"] = socket
+    env["TERN_PANE_SOCKET"] = env.get("TERN_DAEMON_SOCKET") or os.path.join(
+        env.get("XDG_RUNTIME_DIR", ""), "tern", "daemon.sock")
+    env.pop("TERN_WINDOW_KEY", None)
+    return env
+
+
+def _tern_panes(
+    socket: str, panes: list[int],
+) -> tuple[dict[int, str], dict[int, str], dict[int, bool | str] | None]:
+    """Three maps over the Tern windows holding `panes`: each Tern session's
+    visible pane to the session name, which its window shows as its caption;
+    every pane in a tab to the session holding it; and every pane, set aside
+    ones too, to whether it hibernates, as the id of the omp session asleep in
+    it when Tern names one: empty when no Tern runs, None when it didn't answer
+    in time or made no sense. The visible tab is the one the window shows, else
+    a session's only tab; the pane is that tab's focused block."""
     visible: dict[int, str] = {}
     home: dict[int, str] = {}
-    sleeps: dict[int, bool] = {}
+    sleeps: dict[int, bool | str] = {}
+    for pane in panes:
+        if pane in sleeps:
+            continue
+        try:
+            proc = subprocess.run(
+                [tern_bin() or "tern", "inspect", "--json"], capture_output=True, text=True,
+                timeout=3.0, check=False, env=tern_env(socket, pane),
+            )
+            if proc.returncode != 0:
+                return {}, {}, None if sleeps else {}
+            data = json.loads(proc.stdout)
+        except OSError:
+            return {}, {}, {}
+        except (subprocess.TimeoutExpired, json.JSONDecodeError):
+            return {}, {}, None
+        sessions = data.get("sessions") if isinstance(data, dict) else None
+        if not isinstance(sessions, list):
+            return {}, {}, None
+        _read_window(sessions, visible, home, sleeps)
+        named = data.get("panes")
+        for held in named if isinstance(named, list) else []:
+            file = _text(held.get("omp_session_file")) if isinstance(held, dict) else ""
+            if file and type(held.get("pane")) is int and sleeps.get(held["pane"]):
+                sleeps[held["pane"]] = Path(file).stem.rpartition("_")[2]
+    return visible, home, sleeps
+
+
+def _read_window(
+    sessions: list, visible: dict[int, str], home: dict[int, str], sleeps: dict[int, bool | str],
+) -> None:
+    """Add one window's sessions to the maps of `_tern_panes`."""
     for session in sessions:
         if not isinstance(session, dict) or not isinstance(session.get("name"), str):
             continue
@@ -2148,7 +2183,6 @@ def _tern_panes(socket: str) -> tuple[dict[int, str], dict[int, str], dict[int, 
                         home[block["id"]] = name
                     if tab is shown and block.get("focused") is True:
                         visible[block["id"]] = name
-    return visible, home, sleeps
 
 
 # How long a session's row outlives its process while its pane wakes, until the
@@ -2183,7 +2217,7 @@ def _untrack(record: dict) -> None:
     )
 
 
-def _mark_tern_panes(records: list[dict], previous: list[dict]) -> None:
+def _mark_tern_panes(records: list[dict], previous: list[dict], closed: Iterable[dict] = ()) -> None:
     """Set `ternPane` (the agent's Tern block id) and `ternSocket` (its daemon)
     on Tern records, `ternHome` (the Tern session whose tab holds it), and
     `ternSession` on those whose pane is visible, so the popup can tell which
@@ -2193,8 +2227,10 @@ def _mark_tern_panes(records: list[dict], previous: list[dict]) -> None:
     Tern stops an idle pane's agent to free memory and resumes it in the same
     pane later. Such a session is still open: its `previous` record joins
     `records` as `hibernated`, without a pid. A row leaves only when Tern says
-    its pane is gone or awake without it, never because Tern didn't answer:
-    from History, the session could be opened a second time."""
+    its pane is gone or awake without it, or when no Tern runs for a while. The
+    `closed` History row of the latter keeps its pane until a Tern answers, and
+    comes back when that names it as asleep there: from History, the session
+    could be opened a second time."""
     now_ms = int(time.time() * 1000)
     rows: list[tuple[dict, str, int]] = []
     for record in records:
@@ -2207,34 +2243,70 @@ def _mark_tern_panes(records: list[dict], previous: list[dict]) -> None:
             rows.append((record, record["ternSocket"], pane))
     claims = {_record_key(record): record for record in records}
     named = {(socket, pane) for record, socket, pane in rows if record.get("identityExact") is True}
+
+    def unclaimed(row: dict, exact: bool, socket: str, pane: int) -> bool:
+        # A guess from another pane isn't the session; `_untrack` takes it back.
+        claim = claims.get(_record_key(row))
+        return claim is None or (
+            exact and claim.get("identityExact") is not True
+            and (claim.get("ternSocket"), claim.get("ternPane")) != (socket, pane)
+        )
+
     ended: list[tuple[dict, str, int]] = []
     for old in previous:
         pane = old.get("ternPane") if isinstance(old, dict) else None
         if type(pane) is not int or old.get("state") == "untracked" or _record_key(old) is None:
             continue
         socket = _text(old.get("ternSocket"))
-        claim = claims.get(_record_key(old))
-        # A guess from another pane isn't the session; `_untrack` takes it back.
-        if claim is None or (
-            old.get("identityExact") is True and claim.get("identityExact") is not True
-            and (claim.get("ternSocket"), claim.get("ternPane")) != (socket, pane)
-        ):
+        if unclaimed(old, old.get("identityExact") is True, socket, pane):
             ended.append((old, socket, pane))
-    listings = {socket: _tern_panes(socket) for socket in dict.fromkeys(s for _, s, _ in [*rows, *ended])}
+    undecided: list[tuple[dict, str, int]] = []
+    for row in closed:
+        pane = row.get("ternPane") if isinstance(row, dict) else None
+        if type(pane) is not int or _record_key(row) is None:
+            continue
+        socket = _text(row.get("ternSocket"))
+        if unclaimed(row, bool(row.get("resumeCommand")), socket, pane):
+            undecided.append((row, socket, pane))
+    panes: dict[str, list[int]] = {}
+    for _, socket, pane in [*rows, *ended, *undecided]:
+        panes.setdefault(socket, []).append(pane)
+    listings = {socket: _tern_panes(socket, held) for socket, held in panes.items()}
     for old, socket, pane in ended:
         sleeps = listings[socket][2]
         waking_at = old.get("wakingAt") or 0
-        if sleeps is not None and sleeps.get(pane):
+        slept = sleeps.get(pane) if sleeps else None
+        if slept is True or slept == old["sessionId"]:
             waking_at = 0
         elif sleeps is not None:
             waking_at = waking_at or now_ms
-            left = bool(sleeps) and (pane not in sleeps or old.get("hibernated") is not True)
+            left = bool(sleeps) and (pane not in sleeps or bool(slept) or old.get("hibernated") is not True)
             if left or (socket, pane) in named or now_ms - waking_at >= _WAKE_GRACE_MS:
+                if sleeps:
+                    del old["ternPane"]  # decided: its History row waits for no Tern
                 continue
         claim = claims.get(_record_key(old))
         if claim is not None:
             _untrack(claim)
         record = _sleeping_record(old, waking_at, now_ms)
+        records.append(record)
+        rows.append((record, socket, pane))
+    for row, socket, pane in undecided:
+        sleeps = listings[socket][2]
+        slept = sleeps.get(pane) if sleeps else None
+        if sleeps and slept is not True and slept != row["sessionId"]:
+            del row["ternPane"]
+            continue
+        claim = claims.get(_record_key(row))
+        if claim is not None:
+            _untrack(claim)
+        if slept != row["sessionId"]:
+            continue
+        old = {k: v for k, v in row.items() if k not in ("closedBy", "lastState", "lastSeenAt", "desktop")}
+        record = _sleeping_record({
+            **old, "identityExact": True, "ancestorPids": [],
+            "state": "idle", "stateChangedAt": row.get("lastSeenAt") or now_ms,
+        }, 0, now_ms)
         records.append(record)
         rows.append((record, socket, pane))
     for record, socket, pane in rows:
@@ -2406,7 +2478,11 @@ def _history_record(record: dict, active: bool, closed_by: str = "") -> dict:
         closed_by = record.get("closedBy")
     if closed_by not in _CLOSED_BY:
         closed_by = "reboot"
+    pane = record.get("ternPane")
+    # Until a Tern says what became of it (`_mark_tern_panes`).
+    tern = {"ternPane": pane, "ternSocket": text("ternSocket")} if type(pane) is int else {}
     return {
+        **tern,
         "provider": provider,
         "sessionId": session_id,
         "cwd": cwd,
@@ -3248,7 +3324,8 @@ def _saved_write_is_newer(
 # 3: a Tern pane names an omp's session only by reports that carry no pid.
 # 4: omp and pi prompts, state and turns follow only the branch the agent resumes.
 # 5: a session whose Tern pane hibernates stays an agent, without a pid.
-WRITER_REVISION = 5
+# 6: sessions of every Tern window count, and History rows can keep a `ternPane`.
+WRITER_REVISION = 6
 
 
 class _NewerWriter(Exception):
@@ -3373,7 +3450,9 @@ def _locked_sweep(
             _CACHE_ACTIVE = set()
         try:
             with _process_snapshot():
-                records = _build_records([] if _confirmed_boot_change(previous, boot_id) else previous["agents"])
+                records = _build_records(
+                    [] if _confirmed_boot_change(previous, boot_id) else previous["agents"], previous["history"],
+                )
                 if not _confirmed_boot_change(previous, boot_id):
                     records = _apply_desktop_map(records, desktop_map or {})
                 payload = _merge_snapshot(records, previous, boot_id, int(time.time() * 1000))

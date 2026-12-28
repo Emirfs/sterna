@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixes
+
+- Sleeping sessions stay in Agents and wake for their prompts with several Tern windows open.
+- Sleeping sessions return to Agents and take their prompts once Tern runs again.
+
 ## 2.2.1 (2026-12-28)
 
 ### Fixes

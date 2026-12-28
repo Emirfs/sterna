@@ -1708,10 +1708,99 @@ class TernHostTests(unittest.TestCase):
         listing["sessions"][0]["tabs"][0]["blocks"][0]["hibernated"] = True
         out = subprocess.CompletedProcess([], 0, stdout=json.dumps(listing))
         with mock.patch.object(agents.subprocess, "run", return_value=out):
-            visible, home, sleeps = agents._tern_panes("")
+            visible, home, sleeps = agents._tern_panes("", [3])
         self.assertEqual(visible, {3: "work", 4: "solo"})
         self.assertEqual(home, {1: "work", 2: "work", 3: "work", 4: "solo", 5: "many", 6: "many"})
         self.assertEqual(sleeps, {1: True, 2: False, 3: False, 4: False, 5: False, 6: False, 7: True, 8: False})
+
+    def test_a_session_asleep_since_before_tern_stopped_comes_back_from_history(self) -> None:
+        slept = active("omp", "slept", host="tern", ternPane=3, ternSocket="/s", hibernated=True)
+        for boot in ("boot-a", "boot-b"):  # Tern was down a while; the machine rebooted
+            for sleeper, parts in (("slept", [["slept"], []]), ("other", [[], ["slept"]]), (None, [[], ["slept"]])):
+                with self.subTest(boot=boot, sleeper=sleeper):
+                    snapshot = agents._merge_snapshot([], {"bootId": "boot-a", "agents": [slept], "history": []}, boot, 5000)
+                    # No Tern, one that hangs, or one that doesn't name the sleeper decides nothing.
+                    for listing in ({}, None, {3: True}):
+                        with mock.patch.object(agents, "_tern_panes", return_value=({}, {}, listing)):
+                            agents._mark_tern_panes([], [], snapshot["history"])
+                    self.assertEqual(snapshot["history"][0]["ternPane"], 3)
+                    records: list[dict] = []
+                    with mock.patch.object(agents, "_tern_panes", return_value=({}, {}, {3: sleeper or False})):
+                        agents._mark_tern_panes(records, [], snapshot["history"])
+                    snapshot = agents._merge_snapshot(records, snapshot, boot, 6000)
+                    self.assertEqual(
+                        [[row["sessionId"] for row in snapshot[part]] for part in ("agents", "history")], parts)
+                    self.assertTrue(all(row.get("hibernated") and row["ternPane"] == 3 for row in snapshot["agents"]))
+                    self.assertFalse(any("ternPane" in row for row in snapshot["history"]))
+
+    def test_a_guess_does_not_take_a_session_from_its_undecided_row(self) -> None:
+        slept = active("omp", "slept", host="tern", ternPane=3, ternSocket="/s", hibernated=True, updatedAt=4000)
+        for listing, asleep in (({}, []), ({3: "slept"}, ["slept"])):
+            with self.subTest(listing=listing):
+                snapshot = agents._merge_snapshot([], {"bootId": "boot-a", "agents": [slept], "history": []}, "boot-a", 5000)
+                guess = active("omp", "slept", pid=99, host="kitty", identityExact=False)
+                records = [guess]
+                with mock.patch.object(agents, "_tern_panes", return_value=({}, {}, listing)):
+                    agents._mark_tern_panes(records, [], snapshot["history"])
+                self.assertEqual(guess["state"], "untracked")
+                self.assertEqual([row["sessionId"] for row in records[1:]], asleep)
+                self.assertEqual([row["stateChangedAt"] for row in records[1:]], [4000] * len(asleep))
+
+    def test_an_exit_its_tern_confirmed_waits_for_no_tern(self) -> None:
+        for listing, held in (({3: False}, False), ({}, True)):
+            with self.subTest(listing=listing):
+                old = active("omp", "quit", host="tern", ternPane=3, ternSocket="/s", wakingAt=1)
+                with mock.patch.object(agents, "_tern_panes", return_value=({}, {}, listing)):
+                    agents._mark_tern_panes([], [old])
+                snapshot = agents._merge_snapshot([], {"bootId": "boot-a", "agents": [old], "history": []}, "boot-a", 5000)
+                self.assertEqual("ternPane" in snapshot["history"][0], held)
+
+    def test_a_history_row_without_a_session_breaks_no_sweep(self) -> None:
+        with mock.patch.object(agents, "_tern_panes", return_value=({}, {}, {3: False})):
+            agents._mark_tern_panes([], [], [{"provider": "omp", "ternPane": 3}])
+
+    def test_a_pane_without_a_known_socket_is_looked_up_on_the_default_daemon(self) -> None:
+        with mock.patch.dict(agents.os.environ, {"XDG_RUNTIME_DIR": "/run/me", "TERN_WINDOW_KEY": "2"}):
+            agents.os.environ.pop("TERN_DAEMON_SOCKET", None)
+            env = agents.tern_env("", 5)
+        self.assertEqual(env["TERN_PANE"], "5")
+        self.assertEqual(env["TERN_PANE_SOCKET"], os.path.join("/run/me", "tern", "daemon.sock"))
+        self.assertFalse({"TERN_WINDOW_KEY", "TERN_DAEMON_SOCKET"} & set(env))
+
+    def test_a_window_that_fails_after_another_answered_ends_nothing(self) -> None:
+        listing = {"sessions": [{"name": "work", "tabs": [{"blocks": [{"id": 3, "hibernated": True}]}]}]}
+        answers = [subprocess.CompletedProcess([], 0, stdout=json.dumps(listing)),
+                   subprocess.CompletedProcess([], 1, stdout="")]
+        with mock.patch.object(agents.subprocess, "run", side_effect=answers):
+            self.assertIsNone(agents._tern_panes("/s", [3, 5])[2])
+
+    def test_tern_names_the_session_asleep_in_a_pane(self) -> None:
+        blocks = [{"id": 3, "hibernated": True}, {"id": 4, "hibernated": False}, {"id": 5, "hibernated": True}]
+        listing = {
+            "sessions": [{"name": "work", "tabs": [{"blocks": blocks}]}],
+            "panes": [{"pane": 3, "omp_session_file": "/s/2026-12-28T15-08-49-147Z_01a2-b.jsonl"},
+                      {"pane": 4, "omp_session_file": "/s/x_awake.jsonl"}, {"pane": 5, "omp_session_file": None}],
+        }
+        out = subprocess.CompletedProcess([], 0, stdout=json.dumps(listing))
+        with mock.patch.object(agents.subprocess, "run", return_value=out):
+            self.assertEqual(agents._tern_panes("/s", [3])[2], {3: "01a2-b", 4: False, 5: True})
+
+    def test_panes_of_every_tern_window_are_listed(self) -> None:
+        windows = [{3: False, 4: True}, {5: True}]
+
+        def run(_argv, env, **_):
+            # As Tern: the window holding $TERN_PANE, else the first.
+            self.assertEqual((env["TERN_DAEMON_SOCKET"], env["TERN_PANE_SOCKET"]), ("/s", "/s"))
+            held = next((w for w in windows if int(env["TERN_PANE"]) in w), windows[0])
+            blocks = [{"id": pane, "hibernated": asleep} for pane, asleep in held.items()]
+            return subprocess.CompletedProcess([], 0, stdout=json.dumps(
+                {"sessions": [{"name": "Default", "tabs": [{"blocks": blocks}]}]}))
+
+        with mock.patch.object(agents.subprocess, "run", side_effect=run) as listed:
+            _, home, sleeps = agents._tern_panes("/s", [3, 4, 5, 9])
+        self.assertEqual(sleeps, {3: False, 4: True, 5: True})
+        self.assertEqual(home, dict.fromkeys((3, 4, 5), "Default"))
+        self.assertEqual(listed.call_count, 3)
 
     def test_a_failed_listing_leaves_a_sleeping_session_in_agents(self) -> None:
         listing = {"sessions": [{"name": "work", "tabs": [], "parked": [{"id": 3, "hibernated": True}]}]}
@@ -2306,7 +2395,7 @@ class IncrementalParserTests(unittest.TestCase):
             sweep = agents._locked_sweep
 
             def run(scan: bool = True) -> int:
-                def records(_previous: list) -> list:
+                def records(_previous: list, _closed: list) -> list:
                     if scan:
                         agents._transcript_info(str(path), "claude")
                     return []

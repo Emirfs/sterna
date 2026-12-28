@@ -154,9 +154,10 @@ def _kitty_focus(candidate_pids: list[int]) -> bool:
     return False
 
 
-def _tern(args: list[str], socket: str = "") -> subprocess.CompletedProcess | None:
-    """Run one `tern` scripting command; None when tern is missing or hangs."""
-    env = dict(os.environ, TERN_DAEMON_SOCKET=socket) if socket else None
+def _tern(args: list[str], socket: str = "", pane: str = "") -> subprocess.CompletedProcess | None:
+    """Run one `tern` scripting command, for `pane` in the window holding it;
+    None when tern is missing or hangs."""
+    env = agents.tern_env(socket, pane)
     try:
         return subprocess.run(
             [agents.tern_bin() or "tern", *args], capture_output=True, text=True, timeout=5.0,
@@ -170,7 +171,7 @@ def _tern_focus(pane: str, socket: str) -> bool:
     """Show a Tern pane in every Tern window."""
     if not pane.isdigit():
         return False
-    proc = _tern(["focus", pane], socket)
+    proc = _tern(["focus", pane], socket, pane)
     return proc is not None and proc.returncode == 0
 
 
@@ -1068,7 +1069,7 @@ def _t3_open(session_id: str) -> bool:
 
 def wake(pane: str, socket: str) -> int:
     """Have the Tern daemon on `socket` resume a hibernated pane's agent."""
-    proc = _tern(["wake", pane], socket)
+    proc = _tern(["wake", pane], socket, pane)
     if proc is None or proc.returncode != 0:
         detail = proc.stderr.strip() if proc is not None else "tern is not available"
         sys.stderr.write(f"sterna_focus: wake failed: {detail}\n")

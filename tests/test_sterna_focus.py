@@ -1236,7 +1236,7 @@ class MacFocusTests(unittest.TestCase):
             self.assertEqual(focus.focus("sid-1"), 4)
             tern.return_value = focus.subprocess.CompletedProcess([], 0)
             self.assertEqual(focus.focus("sid-1"), 0)
-            self.assertEqual(tern.call_args.args, (["focus", "9"], "/tmp/target.sock"))
+            self.assertEqual(tern.call_args.args, (["focus", "9"], "/tmp/target.sock", "9"))
 
     def test_tern_start_preserves_environment_and_reports_early_exit(self) -> None:
         isolated = {"HOME": "/tmp/test-home", "TERN_DAEMON_SOCKET": "/tmp/test.sock",

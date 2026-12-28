@@ -2194,7 +2194,7 @@ def _wake(state: dict, record: dict, facts: Facts, now: datetime, live: bool, wi
     whose extension was heard lately may still run, so it waits; one that is
     reopening already comes up in a tab anyway."""
     wait = next((wait for wait in _open_waits(record) if wait.get("wake")), None)
-    if wait is None:
+    if wait is None or _undecided(facts.agents, record["session"], now):
         return
     session = record["session"]
     if live:
@@ -2238,6 +2238,28 @@ def _asleep(state: dict, agents: Agents, session: str) -> bool:
     return seen is None or agents.updated_at is None or seen < math.floor(agents.updated_at)
 
 
+# How long a closed session waits for its Tern to say whether it sleeps there.
+# One that stays away longer, such as a deleted test daemon, holds no prompt.
+UNDECIDED_S = 7 * 24 * 3600
+
+
+def _undecided(agents: Agents, session: str, now: datetime) -> bool:
+    """It ended with its Tern, which hasn't said yet whether it sleeps in its
+    pane: until then, a resume could give its session file a second writer."""
+    row = agents.closed.get(session, {})
+    if session in agents.live or type(row.get("ternPane")) is not int:
+        return False
+    seen = row.get("lastSeenAt")
+    return type(seen) not in (int, float) or now.timestamp() - seen / 1000 < UNDECIDED_S
+
+
+def _await_window(state: dict, record: dict, now: datetime) -> None:
+    """Tell me about prompts no Tern window has come up for in a while."""
+    queued_at = _stamp(record["prompt_queue"][0].get("queued_at")) or 0.0
+    if now.timestamp() - max(queued_at, _stamp(state.get("woke_at")) or 0.0) >= RESUME_GRACE_S:
+        _flag_no_window(state, record, now)
+
+
 def _drop_wake(state: dict, session: str) -> None:
     pending = next((
         action for action in state["actions"] if action["type"] == "wake" and action["session"] == session
@@ -2259,9 +2281,7 @@ def _wake_pane(state: dict, record: dict, agents: Agents, now: datetime, window:
     if set(queued) <= set(record.get("resume_prompts") or []):
         return False
     if not window:
-        queued_at = _stamp(record["prompt_queue"][0].get("queued_at")) or 0.0
-        if now.timestamp() - max(queued_at, _stamp(state.get("woke_at")) or 0.0) >= RESUME_GRACE_S:
-            _flag_no_window(state, record, now)
+        _await_window(state, record, now)
         return True
     head = record["prompt_queue"][0]["wait"]
     _enqueue(state, now, {
@@ -2346,6 +2366,9 @@ def _deliver(
     if live and _resume_opened_lately(record, now):
         # Up again, its extension about to say so.
         _mark_resuming(record)
+        return
+    if not live and _undecided(agents, session, now):
+        _await_window(state, record, now)
         return
     if not live and _resume(state, record, facts, now, window):
         return

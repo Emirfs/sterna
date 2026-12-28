@@ -5912,6 +5912,19 @@ class ResumeTests(Case):
         self.assertEqual(self.wait_of(wait)["reason"], waiting.REASON_NO_WINDOW)
         self.assertEqual(len(self.wakes("--window")), 1)
 
+    def test_a_prompt_waits_until_tern_says_whether_its_session_sleeps(self) -> None:
+        wait = self.sleeping_prompt()
+        row = {"sessionId": SID, "cwd": "/w", "windowTitle": "x", "resumeCommand": f"omp --resume {SID}"}
+        for _ in range(waiting.EXTENSION_FRESH_S // 60 + 2):
+            self.advance(seconds=60)
+            self.agents(closed=[{**row, "ternPane": 40, "ternSocket": "/s"}])
+            self.assertEqual(self.wakes("--window"), [])
+        self.assertEqual(self.wait_of(wait)["reason"], waiting.REASON_NO_WINDOW)
+        # Its Tern stayed away for good, or said that it doesn't sleep there.
+        for decided in ({"ternPane": 40, "ternSocket": "/s", "lastSeenAt": 1}, {}):
+            self.agents(closed=[{**row, **decided}])
+            self.assertEqual([action["type"] for action in self.wakes("--window")], ["resume"])
+
     def test_a_failed_wake_comes_to_me_with_its_reason(self) -> None:
         wait = self.sleeping_prompt()
         action = self.wakes("--window")[0]["id"]
