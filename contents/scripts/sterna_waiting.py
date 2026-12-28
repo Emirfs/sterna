@@ -2194,7 +2194,7 @@ def _wake(state: dict, record: dict, facts: Facts, now: datetime, live: bool, wi
     whose extension was heard lately may still run, so it waits; one that is
     reopening already comes up in a tab anyway."""
     wait = next((wait for wait in _open_waits(record) if wait.get("wake")), None)
-    if wait is None or _undecided(facts.agents, record["session"], now):
+    if wait is None or _undecided(facts.agents, record["session"]):
         return
     session = record["session"]
     if live:
@@ -2238,19 +2238,11 @@ def _asleep(state: dict, agents: Agents, session: str) -> bool:
     return seen is None or agents.updated_at is None or seen < math.floor(agents.updated_at)
 
 
-# How long a closed session waits for its Tern to say whether it sleeps there.
-# One that stays away longer, such as a deleted test daemon, holds no prompt.
-UNDECIDED_S = 7 * 24 * 3600
-
-
-def _undecided(agents: Agents, session: str, now: datetime) -> bool:
+def _undecided(agents: Agents, session: str) -> bool:
     """It ended with its Tern, which hasn't said yet whether it sleeps in its
-    pane: until then, a resume could give its session file a second writer."""
-    row = agents.closed.get(session, {})
-    if session in agents.live or type(row.get("ternPane")) is not int:
-        return False
-    seen = row.get("lastSeenAt")
-    return type(seen) not in (int, float) or now.timestamp() - seen / 1000 < UNDECIDED_S
+    pane: until then, a resume could give its session file a second writer. No
+    time alone decides it: a Tern back after weeks still restores the pane."""
+    return session not in agents.live and type(agents.closed.get(session, {}).get("ternPane")) is int
 
 
 def _await_window(state: dict, record: dict, now: datetime) -> None:
@@ -2367,7 +2359,7 @@ def _deliver(
         # Up again, its extension about to say so.
         _mark_resuming(record)
         return
-    if not live and _undecided(agents, session, now):
+    if not live and _undecided(agents, session):
         _await_window(state, record, now)
         return
     if not live and _resume(state, record, facts, now, window):
