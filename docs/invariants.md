@@ -52,7 +52,7 @@ drop their `test_` prefix.
 
 - A process we can't identify never becomes a History row, and a pid that changes session id has not exited. Either would offer to resume a session that still runs. (`untracked_processes_never_become_history_on_reboot`, `identity_change_of_a_live_process_is_not_an_exit`)
 - A session whose Tern pane hibernates has not exited. Tern stops its process and resumes it in the same pane, so its row stays in `agents`, without a pid, and its queued prompts wake that pane. Opening it anywhere else gives the session file two writers. (`a_session_whose_pane_hibernates_is_not_an_exit`, `a_hibernated_session_is_woken_in_its_pane_never_resumed_beside_it`)
-- A hibernated pane holds the session last seen in it, even one History took after a missed `tern ls`, so History rows keep `ternPane` and `ternSocket`. (`a_failed_listing_leaves_a_sleeping_session_in_agents`)
+- A `tern ls` that fails or times out ends no session. Tern may be restarting with every pane asleep, and a row in History could be opened a second time. (`a_failed_listing_leaves_a_sleeping_session_in_agents`, `a_stopped_daemon_ends_its_sessions_after_a_grace`)
 - Dismissing a row also records a skip for its session. Backfill from prompt history would bring the row back on the next sweep. (`dismissed_rows_stay_gone_and_older_sessions_do_not_refill`)
 - The scan keeps `HISTORY_CAP` exits and the frontends trim to the user's setting. Trimming in the scan would delete rows another frontend shows. (`history_keeps_up_to_its_cap_whatever_the_caller`)
 - The search index is a disposable cache. A search builds a missing or corrupt one again, and a change to its schema or to what it extracts needs a new `_VERSION`. (`history_search.py`)

@@ -5896,6 +5896,22 @@ class ResumeTests(Case):
         self.run_cli("stop", "--session", SID, "--wait", wait)
         self.assertEqual(self.wakes("--window"), [])
 
+    def test_a_wake_goes_with_its_removed_session(self) -> None:
+        self.sleeping_prompt()
+        self.assertEqual(len(self.wakes("--window")), 1)
+        self.run_cli("remove", "--session", SID)
+        self.assertEqual(self.wakes("--window"), [])
+
+    def test_a_wake_without_a_window_comes_to_me(self) -> None:
+        wait = self.sleeping_prompt()
+        self.assertEqual(self.wakes(), [])
+        for _ in range(waiting.RESUME_GRACE_S // 60 + 1):
+            self.advance(seconds=60)
+            self.asleep()
+            self.assertEqual(self.wakes(), [])
+        self.assertEqual(self.wait_of(wait)["reason"], waiting.REASON_NO_WINDOW)
+        self.assertEqual(len(self.wakes("--window")), 1)
+
     def test_a_failed_wake_comes_to_me_with_its_reason(self) -> None:
         wait = self.sleeping_prompt()
         action = self.wakes("--window")[0]["id"]

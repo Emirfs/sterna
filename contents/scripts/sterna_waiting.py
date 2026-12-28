@@ -2228,24 +2228,22 @@ def _delivery_pass(
 
 
 def _asleep(state: dict, agents: Agents, session: str) -> bool:
-    """Its Tern pane hibernated: no omp runs, however lately its extension was
-    heard. One heard since the sweep that saw it asleep has woken."""
-    if agents.live.get(session, {}).get("hibernated") is not True:
+    """Its Tern pane hibernates: no omp runs, however lately its extension was
+    heard. One heard since the sweep that saw it asleep has woken, and one that
+    is waking (`wakingAt`) needs no second wake."""
+    row = agents.live.get(session, {})
+    if row.get("hibernated") is not True or row.get("wakingAt"):
         return False
     seen = _stamp(state["extensions"].get(session))
     return seen is None or agents.updated_at is None or seen < math.floor(agents.updated_at)
 
 
-def _drop_wake(state: dict, record: dict, agents: Agents, now: datetime) -> None:
-    """A wake no window carried out goes once nothing needs it any more: its
-    prompts are gone, the session is up, or the prompts came to the user."""
-    session = record["session"]
-    if record["prompt_queue"] and _asleep(state, agents, session) and _resume_opened_lately(record, now):
-        return
-    state["actions"] = [
-        action for action in state["actions"]
-        if action["type"] != "wake" or action["session"] != session
-    ]
+def _drop_wake(state: dict, session: str) -> None:
+    pending = next((
+        action for action in state["actions"] if action["type"] == "wake" and action["session"] == session
+    ), None)
+    if pending is not None:
+        state["actions"].remove(pending)
 
 
 def _wake_pane(state: dict, record: dict, agents: Agents, now: datetime, window: bool) -> bool:
@@ -2261,7 +2259,8 @@ def _wake_pane(state: dict, record: dict, agents: Agents, now: datetime, window:
     if set(queued) <= set(record.get("resume_prompts") or []):
         return False
     if not window:
-        if _extension_lost(state, record, now):
+        queued_at = _stamp(record["prompt_queue"][0].get("queued_at")) or 0.0
+        if now.timestamp() - max(queued_at, _stamp(state.get("woke_at")) or 0.0) >= RESUME_GRACE_S:
             _flag_no_window(state, record, now)
         return True
     head = record["prompt_queue"][0]["wait"]
@@ -2335,7 +2334,10 @@ def _deliver(
             state["actions"].remove(pending)
         else:
             _count_resume(state, pending, now, window)
-    _drop_wake(state, record, agents, now)
+    if not (queue and _asleep(state, agents, session) and _resume_opened_lately(record, now)):
+        # No window carried it out, and its prompts are gone, the session is
+        # up, or the prompts come to the user.
+        _drop_wake(state, session)
     if not queue:
         return
     if fresh:
@@ -5826,6 +5828,7 @@ def cmd_remove(args: argparse.Namespace) -> dict:
         if session:
             state["sessions"].pop(session, None)
             _drop_resume(state, session)
+            _drop_wake(state, session)
         else:
             state["panes"].pop(str(pane), None)
         return {}
