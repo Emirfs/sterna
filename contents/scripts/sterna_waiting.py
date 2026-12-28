@@ -2227,6 +2227,54 @@ def _delivery_pass(
             _deliver(state, record, agents, facts, now, window, stale)
 
 
+def _asleep(state: dict, agents: Agents, session: str) -> bool:
+    """Its Tern pane hibernated: no omp runs, however lately its extension was
+    heard. One heard since the sweep that saw it asleep has woken."""
+    if agents.live.get(session, {}).get("hibernated") is not True:
+        return False
+    seen = _stamp(state["extensions"].get(session))
+    return seen is None or agents.updated_at is None or seen < math.floor(agents.updated_at)
+
+
+def _drop_wake(state: dict, record: dict, agents: Agents, now: datetime) -> None:
+    """A wake no window carried out goes once nothing needs it any more: its
+    prompts are gone, the session is up, or the prompts came to the user."""
+    session = record["session"]
+    if record["prompt_queue"] and _asleep(state, agents, session) and _resume_opened_lately(record, now):
+        return
+    state["actions"] = [
+        action for action in state["actions"]
+        if action["type"] != "wake" or action["session"] != session
+    ]
+
+
+def _wake_pane(state: dict, record: dict, agents: Agents, now: datetime, window: bool) -> bool:
+    """Have Tern wake the hibernated pane of a session with queued prompts: its
+    omp comes back there and claims them. Resuming it elsewhere would give the
+    session file a second writer. Each prompt gets one wake, once a window is
+    up to carry it out. The action names its daemon's socket, so any window can."""
+    session = record["session"]
+    pane = agents.pane_of(session)
+    if pane is None or not _asleep(state, agents, session):
+        return False
+    queued = [entry["action"] for entry in record["prompt_queue"]]
+    if set(queued) <= set(record.get("resume_prompts") or []):
+        return False
+    if not window:
+        if _extension_lost(state, record, now):
+            _flag_no_window(state, record, now)
+        return True
+    head = record["prompt_queue"][0]["wait"]
+    _enqueue(state, now, {
+        "type": "wake", "session": session, "block": str(pane),
+        "socket": _text(agents.live[session].get("ternSocket")), "wait": head,
+    })
+    record.update(resume_prompts=queued, resume_opened_at=_iso(now))
+    _log(record, now, _wait_in(record, head), "Waking the session's pane")
+    _mark_resuming(record)
+    return True
+
+
 def _deliver(
     state: dict, record: dict, agents: Agents, facts: Facts, now: datetime,
     window: bool, stale: bool,
@@ -2234,7 +2282,7 @@ def _deliver(
     session = record["session"]
     queue = record["prompt_queue"]
     live = _running(state, agents, session)
-    fresh = live and _extension_fresh(state, session, now)
+    fresh = live and _extension_fresh(state, session, now) and not _asleep(state, agents, session)
     if stale and not fresh:
         return
     if fresh:
@@ -2287,6 +2335,7 @@ def _deliver(
             state["actions"].remove(pending)
         else:
             _count_resume(state, pending, now, window)
+    _drop_wake(state, record, agents, now)
     if not queue:
         return
     if fresh:
@@ -2297,6 +2346,8 @@ def _deliver(
         _mark_resuming(record)
         return
     if not live and _resume(state, record, facts, now, window):
+        return
+    if live and _wake_pane(state, record, agents, now, window):
         return
     if live and not _extension_lost(state, record, now):
         # Quiet, or the machine just woke: its next heartbeat may come yet.

@@ -2060,6 +2060,18 @@ local function runActions(cx: WindowCx, leader: boolean)
 			resumes[id] = { since = os.clock(), blocked = blocked }
 			resumesChanged = true
 			reserveThenResume(a, state, blocked)
+		elseif owns and a.type == "wake" then
+			-- Waking twice is harmless, so a reload that loses the answer runs it again.
+			local waking = { result = "done", error = nil :: string?, sending = true, acked = false, retryAt = 0, tries = 0 }
+			state = waking
+			acted[id] = waking
+			python("sterna_focus.py", { "--tern", "--wake", tostring(a.block), tostring(a.socket) }, function(res)
+				if res.status ~= 0 then
+					waking.result, waking.error = "failed", "couldn't wake the hibernated pane"
+					tern.log.warn("sterna: the hibernated pane didn't wake", firstLine(res.stderr))
+				end
+				waking.sending = false
+			end)
 		elseif owns then
 			local ok, result, err = true, nil, nil
 			if before then

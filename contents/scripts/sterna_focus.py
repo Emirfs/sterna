@@ -166,13 +166,11 @@ def _tern(args: list[str], socket: str = "") -> subprocess.CompletedProcess | No
         return None
 
 
-def _tern_focus(pid: int) -> bool:
-    """Show the Tern pane running pid in every Tern window. Agents inherit
-    TERN_PANE and TERN_PANE_SOCKET from the pane's shell."""
-    pane = agents._environ_value(pid, "TERN_PANE")
+def _tern_focus(pane: str, socket: str) -> bool:
+    """Show a Tern pane in every Tern window."""
     if not pane.isdigit():
         return False
-    proc = _tern(["focus", pane], agents._environ_value(pid, "TERN_PANE_SOCKET"))
+    proc = _tern(["focus", pane], socket)
     return proc is not None and proc.returncode == 0
 
 
@@ -1068,11 +1066,31 @@ def _t3_open(session_id: str) -> bool:
     return proc.returncode == 0
 
 
+def wake(pane: str, socket: str) -> int:
+    """Have the Tern daemon on `socket` resume a hibernated pane's agent."""
+    proc = _tern(["wake", pane], socket)
+    if proc is None or proc.returncode != 0:
+        detail = proc.stderr.strip() if proc is not None else "tern is not available"
+        sys.stderr.write(f"sterna_focus: wake failed: {detail}\n")
+        return 8
+    return 0
+
+
 def focus(session_id: str) -> int:
     record = _find_sentinel(session_id)
     if not record:
         sys.stderr.write(f"sterna_focus: no sentinel for session {session_id}\n")
         return 2
+
+    if record.get("hibernated") is True:
+        # Its agent is stopped until Tern wakes the pane, so no pid leads there.
+        if not _tern_focus(str(record.get("ternPane")), agents._text(record.get("ternSocket"))):
+            # The Tern dashboard unparks the pane on this `host=tern`.
+            sys.stderr.write("sterna_focus: couldn't focus the hibernated pane host=tern\n")
+            return 4
+        if USE_KWIN:
+            _kwin_activate(agents.tern_window_pids(), record)
+        return 0
 
     pid = int(record.get("pid") or 0)
     candidates = _ancestor_pids(pid)
@@ -1088,7 +1106,8 @@ def focus(session_id: str) -> int:
 
     if host == "tern":
         windows = [p for p in agents.tern_window_pids() if p not in candidates]
-        if _tern_focus(pid):
+        # Agents inherit both from the pane's shell.
+        if _tern_focus(agents._environ_value(pid, "TERN_PANE"), agents._environ_value(pid, "TERN_PANE_SOCKET")):
             # The pane already shows; raising its window is best effort.
             if USE_KWIN:
                 _kwin_activate(candidates + windows, record)
@@ -1120,6 +1139,8 @@ def main(argv: list[str]) -> int:
         return reserve(*argv[1:]) if len(argv) in (3, 4) else 1
     if argv[0] == "--release":
         return release(*argv[1:]) if len(argv) == 4 else 1
+    if argv[0] == "--wake":
+        return wake(argv[1], argv[2]) if len(argv) == 3 else 1
     if argv[0] in ("--launch", "--teleport"):
         if len(argv) != 3:
             return 1

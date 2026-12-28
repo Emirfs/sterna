@@ -227,10 +227,12 @@ ColumnLayout {
 
     // State marker, distinct by shape as well as color: working is a
     // filled dot with an expanding halo, blocked a diamond, idle a hollow
-    // ring (green and breathing while `fresh`), untracked a filled dot.
+    // ring (green and breathing while `fresh`, faint while its Tern pane
+    // hibernates), untracked a filled dot.
     component StateMark: Item {
         id: mark
         property string agentState: "idle"
+        property bool asleep: false
         property bool fresh: false
         property bool animated: true
         property real size: 10
@@ -272,7 +274,7 @@ ColumnLayout {
             color: ring ? "transparent" : mark.tint
             border.width: ring ? 1.5 : 0
             border.color: mark.tint
-            opacity: mark.fresh ? 1 - pulse * 0.6 : 1
+            opacity: mark.asleep ? 0.4 : mark.fresh ? 1 - pulse * 0.6 : 1
             SequentialAnimation on pulse {
                 running: mark.animated && mark.fresh
                 loops: Animation.Infinite
@@ -547,7 +549,8 @@ ColumnLayout {
                         StateMark {
                             anchors.centerIn: parent
                             agentState: rowItem.state
-                            fresh: rowItem.recentlyIdle
+                            asleep: rowItem.record.hibernated === true
+                            fresh: rowItem.recentlyIdle && !asleep
                         }
                     }
 

@@ -3135,6 +3135,9 @@ local function stateGlyph(r: any, focused: boolean, now: number): Span
 	elseif s == "untracked" then
 		return ui.span(if focused then "◉" else "●", "info")
 	end
+	if r.hibernated == true then
+		return ui.span("◌", "muted") -- Tern stopped it to free memory; its pane wakes it
+	end
 	local changed = tonumber(val(r.stateChangedAt)) or 0
 	return ui.span(if focused then "◎" else "○", if now - changed < 300000 then "success" else "muted")
 end

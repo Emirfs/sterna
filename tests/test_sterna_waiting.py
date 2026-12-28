@@ -5857,6 +5857,52 @@ class ResumeTests(Case):
         self.advance(seconds=2)
         return wait
 
+    def asleep(self) -> None:
+        """SID's pane 40 hibernates, as a sweep saw it just now."""
+        self.agents(SID, swept_at=self.clock)
+        path = waiting.state_paths.state_dir() / "agents.json"
+        payload = json.loads(path.read_text())
+        payload["agents"][0].update(hibernated=True, ternSocket="/s")
+        path.write_text(json.dumps(payload))
+
+    def wakes(self, *argv: str) -> list[dict]:
+        return [action for action in self.tick(*argv)["actions"] if action["type"] in ("wake", "resume")]
+
+    def sleeping_prompt(self) -> str:
+        self.running()
+        self.heartbeat()  # heard just now, but a sleeping omp claims nothing
+        wait = self.add("--kind", "time", "--in", "1s", "--prompt", "go", "--label", "Retry")["id"]
+        self.advance(seconds=2)
+        self.asleep()
+        return wait
+
+    def test_a_hibernated_session_is_woken_in_its_pane_never_resumed_beside_it(self) -> None:
+        wait = self.sleeping_prompt()
+        self.assertEqual(self.wakes(), [])  # no window to carry it out
+        wakes = self.wakes("--window")
+        self.assertEqual([(a["type"], a["block"], a["socket"]) for a in wakes], [("wake", "40", "/s")])
+        self.run_cli("ack", "--action", wakes[0]["id"], "--result", "done")
+        self.assertEqual(self.wait_of(wait)["reason"], waiting.REASON_RESUMING)
+        # It never came up: no second wake, and the prompt comes to me.
+        for _ in range(waiting.EXTENSION_FRESH_S // 60 + 1):
+            self.advance(seconds=60)
+            self.asleep()
+            self.assertEqual(self.wakes("--window"), [])
+        self.assertEqual(self.wait_of(wait)["reason"], waiting.REASON_NO_EXTENSION)
+
+    def test_a_wake_goes_with_its_prompt(self) -> None:
+        wait = self.sleeping_prompt()
+        self.assertEqual(len(self.wakes("--window")), 1)
+        self.run_cli("stop", "--session", SID, "--wait", wait)
+        self.assertEqual(self.wakes("--window"), [])
+
+    def test_a_failed_wake_comes_to_me_with_its_reason(self) -> None:
+        wait = self.sleeping_prompt()
+        action = self.wakes("--window")[0]["id"]
+        self.run_cli("ack", "--action", action, "--result", "failed", "--error=no such pane")
+        self.tick("--window")
+        self.assertEqual((self.wait_of(wait)["ball"], self.wait_of(wait)["reason"]), ("on_me", "no such pane"))
+
     def test_a_closed_session_is_resumed_once_where_it_ran(self) -> None:
         wait = self.fired_prompt()
         resumes = self.resumes()

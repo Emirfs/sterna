@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixes
+
+- Sessions in panes that Tern hibernated stay in Agents, marked asleep.
+- A wait's prompt wakes its session's hibernated pane.
+
 ## 2.2.0 (2026-12-27)
 
 ### Features
