@@ -272,7 +272,7 @@ class LaunchTests(unittest.TestCase):
             with (
                 mock.patch.object(focus, "AGGREGATE_PATH", path),
                 mock.patch.object(focus, "launch",
-                                  side_effect=lambda _p, sid: 8 if sid == "d5" else 0) as launch,
+                                  side_effect=lambda _p, sid, **_: 8 if sid == "d5" else 0) as launch,
                 mock.patch.object(focus.sys, "stdout", stdout),
             ):
                 code = focus.launch_all(requested)
@@ -282,6 +282,98 @@ class LaunchTests(unittest.TestCase):
                          ["d2", "d5", "unknown"])
         self.assertEqual(json.loads(stdout.getvalue()),
                          [["omp", "d2"], ["omp", "unknown"]])
+
+    def tern_return(self, sleeps: dict | None, status: str = "absent", *, socket: str = "",
+                    ready: bool = True, shows: bool = True, wake_pane: bool = True, in_pane: bool = True):
+        """Launch a row that ended with its Tern: the code, whether it opened a
+        new tab, which pane was shown and which was woken."""
+        row = entry(host="tern", ternPane=3, ternSocket=socket)
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            path = Path(directory) / "agents.json"
+            path.write_text(json.dumps({"agents": [], "history": [row]}))
+            calls = {name: stack.enter_context(mock.patch.object(focus, name, return_value=value)) for name, value in {
+                "_tern_ready": ready, "_start_tern": True, "_session_writer_status": status,
+                "_tern_focus": shows, "wake": 0, "_launch_tern": 0, "_kwin_activate": True,
+            }.items()}
+            for patch in (
+                mock.patch.object(focus, "AGGREGATE_PATH", path),
+                mock.patch.object(focus, "TERN_ANSWER_WAIT", 0),
+                mock.patch.object(focus, "_agent_in_pane", return_value=in_pane),
+                mock.patch.object(focus.agents, "tern_daemons", side_effect=lambda at: [] if at == "/gone" else [7]),
+                mock.patch.object(focus.agents, "_start_ms", return_value=1),
+                mock.patch.object(focus.agents, "_tern_panes", return_value=({}, {}, sleeps)),
+                mock.patch.object(focus.sys, "stderr", io.StringIO()),
+            ):
+                stack.enter_context(patch)
+            code = focus.launch("omp", "sid-1", wake_pane)
+            # Only a started agent keeps the startup reservation.
+            self.assertEqual(focus._reservation_path("omp", "sid-1").exists(),
+                             calls["wake"].called or calls["_launch_tern"].called)
+        self.assertEqual(calls["_start_tern"].called, not ready)
+        return code, calls["_launch_tern"].called, calls["_tern_focus"].called, calls["wake"].called
+
+    def test_a_session_its_tern_holds_comes_back_in_its_pane(self) -> None:
+        for sleeper in ("sid-1", True):  # Tern names the sleeper, or doesn't
+            for ready in (True, False):
+                with self.subTest(sleeper=sleeper, ready=ready):
+                    self.assertEqual(self.tern_return({3: sleeper}, ready=ready), (0, False, True, True))
+        # Set aside, so in no tab; Tern resumed its agent already; Restore all.
+        self.assertEqual(self.tern_return({3: "sid-1"}, shows=False), (0, False, True, True))
+        self.assertEqual(self.tern_return({3: False}, "running"), (0, False, True, False))
+        self.assertEqual(self.tern_return({3: "sid-1"}, wake_pane=False), (0, False, False, False))
+
+    def test_a_session_its_tern_lost_opens_in_a_new_tab(self) -> None:
+        for sleeps in ({3: "other"}, {4: True}, {3: False}):
+            with self.subTest(sleeps=sleeps):
+                self.assertEqual(self.tern_return(sleeps), (0, True, False, False))
+        # Its own daemon is gone, and the one that runs is another.
+        self.assertEqual(self.tern_return({}, socket="/gone"), (0, True, False, False))
+
+        # A daemon that runs but fails to answer may hold it still.
+        self.assertEqual(self.tern_return({}, socket="/busy"), (8, False, False, False))
+
+    def test_a_session_that_may_have_a_writer_is_neither_woken_nor_opened(self) -> None:
+        for sleeps, status, code in (
+            (None, "absent", 8), ({}, "absent", 8), ({3: "sid-1"}, "running", 5), ({3: "sid-1"}, "uncertain", 11),
+        ):
+            with self.subTest(sleeps=sleeps, status=status):
+                self.assertEqual(self.tern_return(sleeps, status), (code, False, False, False))
+        # Resumed by hand elsewhere, while its old pane is a plain shell.
+        self.assertEqual(self.tern_return({3: False}, "running", in_pane=False), (5, False, False, False))
+
+    def test_a_starting_tern_gets_time_to_resume_the_agent_of_a_shown_pane(self) -> None:
+        clock = [1000.0]
+        row = entry(host="tern", ternPane=3, ternSocket="/s")
+        for age, returned in ((1, focus._BACK), (60, None)):
+            statuses = iter(["absent"] * 20)
+            with (
+                self.subTest(age=age),
+                mock.patch.object(focus, "_tern_ready", return_value=True),
+                mock.patch.object(focus, "_tern_focus", return_value=False),
+                mock.patch.object(focus, "_agent_in_pane", return_value=True),
+                mock.patch.object(focus.agents, "tern_daemons", return_value=[7]),
+                mock.patch.object(focus.agents, "_start_ms", return_value=int((clock[0] - age) * 1000)),
+                mock.patch.object(focus.agents, "_tern_panes", return_value=({}, {}, {3: False})),
+                mock.patch.object(focus, "_session_writer_status", side_effect=lambda *_: next(statuses, "running")),
+                mock.patch.object(focus, "time", mock.Mock(
+                    time=lambda: clock[0], monotonic=lambda: clock[0],
+                    sleep=lambda s: clock.__setitem__(0, clock[0] + s))),
+            ):
+                self.assertEqual(
+                    focus._tern_return("omp", "sid-1", row, {"agents": []}, "/work/project", True), returned)
+
+    def test_restore_all_counts_sessions_a_sweep_brought_back(self) -> None:
+        row = entry(host="tern", ternPane=3, closedBy="reboot")
+        before, after = {"agents": [], "history": [row]}, {"agents": [row], "history": []}
+        stdout = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(focus, "AGGREGATE_PATH", Path(directory) / "agents.json"),
+            mock.patch.object(focus.agents, "_load_payload", side_effect=[before, after]),
+            mock.patch.object(focus.sys, "stdout", stdout),
+        ):
+            self.assertEqual(focus.launch_all({("omp", "sid-1")}), 0)
+        self.assertEqual(json.loads(stdout.getvalue()), [["omp", "sid-1"]])
 
 
 class SessionOperationOwnershipTests(unittest.TestCase):

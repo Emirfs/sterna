@@ -2190,6 +2190,12 @@ def _read_window(
 _WAKE_GRACE_MS = 60_000
 
 
+def tern_daemons(socket: str) -> list[int]:
+    """The pids of the Tern session daemon on `socket`."""
+    return [pid for pid in _process_names().get("tern", ())
+            if _argv_of(pid)[1:2] == ["daemon"] and socket in _argv_of(pid)]
+
+
 def _sleeping_record(old: dict, waking_at: int, now_ms: int) -> dict:
     """The record of a session whose agent Tern stopped, from its last one."""
     record = {
@@ -2201,8 +2207,7 @@ def _sleeping_record(old: dict, waking_at: int, now_ms: int) -> dict:
     if waking_at:
         record["wakingAt"] = waking_at
     # Its process is gone; the daemon and windows of now show its pane.
-    daemons = [pid for pid in _process_names().get("tern", ())
-               if _argv_of(pid)[1:2] == ["daemon"] and old.get("ternSocket") in _argv_of(pid)]
+    daemons = tern_daemons(_text(old.get("ternSocket")))
     if daemons:
         record["ancestorPids"] = [*daemons, *tern_window_pids()]
     return record

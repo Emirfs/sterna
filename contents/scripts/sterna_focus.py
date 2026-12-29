@@ -19,7 +19,8 @@ Konsole, Yakuake, Wezterm, etc.
 starts the saved resume command of a history record. A kitty record gets a
 new window: Linux uses a systemd scope and its saved virtual desktop; macOS
 opens directly on the current desktop. A Tern record gets a new tab in
-the running Tern window, whose session daemon owns the process.
+the running Tern window, whose session daemon owns the process. One that ended
+with its Tern comes back in its own pane instead, where Tern restores it.
 
   sterna_focus.py --teleport <provider> <sessionId>
 
@@ -47,6 +48,7 @@ launches open on the current desktop, and other hosts fail.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -538,10 +540,14 @@ def _reservation_path(provider: str, session_id: str) -> Path:
     return AGGREGATE_PATH.with_name(f"{AGGREGATE_PATH.name}.{digest}.startup.json")
 
 
+# An operation's result for a session that is back without a new writer.
+_BACK = -1
+
+
 def _session_operation(
     provider: str, session_id: str, kind: Literal["launch", "teleport"],
     operation: Callable[[str, str, dict, str], int], cwd: str = "",
-    print_token: bool = False,
+    print_token: bool = False, search_disk: bool = False,
 ) -> int:
     """Own validation through dispatch, then reserve the writer's startup.
     `operation` gets the session's folder: its agents.json record's, else
@@ -556,7 +562,7 @@ def _session_operation(
             (r for r in payload["agents"] + payload["history"]
              if agents._record_key(r) == (provider, session_id)), None
         )
-        if record is None and operation is _launch:
+        if record is None and search_disk:
             # A session History's search found on disk: `_launch` reads the
             # row it shows from history, and the guards below need its folder.
             # A reservation keeps the folder its caller names.
@@ -610,7 +616,7 @@ def _session_operation(
         else:
             if result != 0:
                 reservation.unlink(missing_ok=True)
-                return result
+                return 0 if result == _BACK else result
         owner["expiresAt"] = time.monotonic() + SESSION_START_RESERVATION_SECONDS
         state_paths.write_file(reservation, json.dumps(owner), durable=True)
         if print_token and result == 0:
@@ -618,9 +624,12 @@ def _session_operation(
         return result
 
 
-def launch(provider: str, session_id: str) -> int:
-    """Resume one history record in a new kitty window or Tern tab."""
-    return _session_operation(provider, session_id, "launch", _launch)
+def launch(provider: str, session_id: str, wake_pane: bool = True) -> int:
+    """Resume one history record in a new kitty window or Tern tab, or in its
+    own Tern pane when it sleeps there; without `wake_pane` it stays asleep."""
+    return _session_operation(
+        provider, session_id, "launch", functools.partial(_launch, wake_pane=wake_pane), search_disk=True,
+    )
 
 
 def reserve(provider: str, session_id: str, cwd: str = "") -> int:
@@ -701,13 +710,78 @@ def _writer_refusal(provider: str, session_id: str, payload: dict, cwd: str) -> 
     return _refusal(provider, cwd, _session_writer_status(provider, session_id, cwd))
 
 
-def _launch(provider: str, session_id: str, payload: dict, cwd: str) -> int:
-    if refused := _writer_refusal(provider, session_id, payload, cwd):
-        return refused
+# How long a started Tern has to run the agents of the panes it shows again; it
+# types their resume commands into shells, which may start up slowly.
+TERN_RESUME_WAIT = 10.0
+# How long a running Tern has to say what its panes hold.
+TERN_ANSWER_WAIT = 3.0
+
+
+def _agent_in_pane(provider: str, pane: int, socket: str) -> bool:
+    return any(
+        agents._tern_pane(pid) == pane and socket in ("", agents._environ_value(pid, "TERN_PANE_SOCKET"))
+        for pid in agents._pgrep(provider)
+    )
+
+
+def _tern_return(
+    provider: str, session_id: str, record: dict, payload: dict, cwd: str, wake_pane: bool,
+) -> int | None:
+    """Bring back a session that ended with its Tern, which may still hold it
+    in `ternPane`: a new tab would give its file a second writer. Starts Tern
+    when none runs. None when the session isn't there, so it may open anew."""
+    if not _tern_ready():
+        if refused := _writer_refusal(provider, session_id, payload, cwd):
+            return refused
+        if not _start_tern():
+            sys.stderr.write("sterna_focus: launch failed: Tern did not start\n")
+            return 8
+    pane, socket = record["ternPane"], agents._text(record.get("ternSocket"))
+    now = time.monotonic()
+    daemons = agents.tern_daemons(agents.tern_env(socket, pane)["TERN_PANE_SOCKET"])
+    started = max(map(agents._start_ms, daemons), default=0) / 1000
+    age = time.time() - started if started else 0
+    answer_by, resumed_by = now + TERN_ANSWER_WAIT, now + TERN_RESUME_WAIT - age
+    while True:
+        sleeps = agents._tern_panes(socket, [pane])[2]
+        if sleeps == {} and socket and not agents.tern_daemons(socket):
+            return None  # another daemon than the one that starts, and it is gone
+        slept = sleeps.get(pane) if sleeps else None
+        status = _session_writer_status(provider, session_id, cwd)
+        here = slept is True or slept == session_id
+        if status == "running" and not (slept is False and _agent_in_pane(provider, pane, socket)):
+            return None  # it runs elsewhere, which `_writer_refusal` tells
+        if status == "running" or (status == "absent" and here):
+            if not wake_pane:
+                return _BACK
+            # Showing a pane wakes it too, except in a window still starting up.
+            if here and (failed := wake(str(pane), socket)):
+                return failed
+            # Best effort: one set aside is in no tab to show.
+            if _tern_focus(str(pane), socket) and USE_KWIN:
+                _kwin_activate(agents.tern_window_pids())
+            return 0 if here else _BACK
+        if sleeps and (slept is not False or time.monotonic() >= resumed_by):
+            return None
+        if not sleeps and time.monotonic() >= answer_by:
+            sys.stderr.write("sterna_focus: Tern didn't say whether the session sleeps in its pane; try again\n")
+            return 8
+        time.sleep(0.3)
+
+
+def _launch(provider: str, session_id: str, payload: dict, cwd: str, wake_pane: bool = True) -> int:
     key = (provider, session_id)
     record = next(
         (r for r in payload["history"] if agents._record_key(r) == key), None
     )
+    if not wake_pane and any(agents._record_key(r) == key for r in payload["agents"]):
+        return _BACK  # Restore all started its Tern, and a sweep listed it since
+    if record is not None and type(record.get("ternPane")) is int:
+        returned = _tern_return(provider, session_id, record, payload, cwd, wake_pane)
+        if returned is not None:
+            return returned
+    if refused := _writer_refusal(provider, session_id, payload, cwd):
+        return refused
     if record is None:
         sys.stderr.write("sterna_focus: no history record for session\n")
         return 2
@@ -1003,8 +1077,9 @@ def launch_all(keys: set[tuple[str, str]]) -> int:
     """Resume the given launchable restart rows, one desktop after another.
 
     Each launch waits for its window to be placed, so desktop switches run
-    in order and the user ends on the last desktop restored. Stdout carries
-    the JSON list of [provider, sessionId] pairs that actually launched."""
+    in order and the user ends on the last desktop restored. Sessions asleep in
+    their Tern pane stay asleep: waking all would start every agent at once.
+    Stdout carries the JSON list of [provider, sessionId] pairs that are back."""
     payload = agents._load_payload(AGGREGATE_PATH)
     live = {agents._record_key(r) for r in payload["agents"]}
     records = sorted(
@@ -1017,7 +1092,7 @@ def launch_all(keys: set[tuple[str, str]]) -> int:
     launched: list[list[str]] = []
     for record in records:
         provider, session_id = agents._record_key(record)
-        if launch(provider, session_id) == 0:
+        if launch(provider, session_id, wake_pane=False) == 0:
             launched.append([provider, session_id])
     sys.stdout.write(json.dumps(launched) + "\n")
     if not launched:
