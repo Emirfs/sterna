@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.2.3 (2026-12-29)
+
 ### Fixes
 
 - Launch and Restore all bring a session that slept in Tern back in its own pane.

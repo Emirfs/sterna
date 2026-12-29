@@ -9,7 +9,7 @@
         "Icon": "applications-development",
         "Id": "io.github.materemias.sterna",
         "Name": "Sterna",
-        "Version": "2.2.2",
+        "Version": "2.2.3",
         "License": "MIT",
         "Website": "https://github.com/materemias/sterna"
     },
