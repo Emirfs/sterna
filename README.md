@@ -41,8 +41,9 @@ tern genus.
 
 ### Session sidebar
 
-Press `Ctrl+Alt+E` or run **Sterna: Toggle session sidebar**. The sidebar
-stays beside your terminal as you switch tabs.
+Press `Ctrl+Alt+E` to show or hide the sidebar, or run
+**Sterna: Toggle session sidebar**. It stays beside your terminal as you
+switch tabs.
 
 ![Codex and omp in Tern, with the focused omp session's wait above the project switcher](docs/tern/sidebar.png)
 
@@ -77,11 +78,11 @@ click **×** to hide it.
 
 ### Agents and History
 
-Every coding-agent session on the machine, running or closed, in one list you
-drive from the keyboard.
+Press `Ctrl+Alt+A` for running sessions or `Ctrl+Alt+H` for closed ones in
+Tern, or `Super+A` in Plasma. The lists cover every coding-agent session on
+the machine, and you drive them from the keyboard.
 
-- **Fuzzy search, straight from the keyboard.** `Ctrl+Alt+A` in Tern or
-  `Super+A` in Plasma opens the list; just start typing. Words match in any
+- **Fuzzy search.** Open a list and just start typing. Words match in any
   order, initials work (`fmh` finds "Fix MCP history"), and the filter reads
   titles, prompts, folders, models and recent messages. `Space` peeks at the
   last messages, `Enter` jumps to the pane or terminal.
@@ -104,28 +105,43 @@ it finds.
 
 ### Set sessions aside
 
-Press `Ctrl+Alt+I` in an omp session to see its recap, shared links and
-GitHub issues, even if you never set it aside. For a set-aside session,
-the card tells you whether you can close the pane or park it. If the agent
-is still working, choose **Close when done** to close the pane once it's safe.
+Press `Ctrl+Alt+B` to set the focused session aside, or tell an omp agent in
+plain words what to wait for:
 
-- **Set sessions aside without losing why.** Write one sentence about why you
-  stopped and say what the session waits for: a pull request, a release, a
-  time, a check, a person, or "when I have time". Code watches the wait
-  without spending tokens and sends the session its follow-up prompt when it
-  fires. Tern reopens the session if you closed it.
-- **Ask the agent in plain words.** "Babysit the PR you just opened" or
-  "check every morning whether the nightly build passed": its `waitingfor`
-  tool picks the wait, the interval, the deadline and the prompt.
-- **See what's back on you.** The Waiting tab (`Ctrl+Alt+W`) groups the
-  set-aside sessions by who has the next step, a card over the pane tells you
-  what happened while you were away, and the widget bar counts the sessions
-  back on you. [tern-awui](https://github.com/materemias/tern-awui) shows the
-  same list on your phone.
-- **Works in plain omp, best in Tern.** `/wait`, `Ctrl+Alt+B` and the row
-  above the composer work in omp in any terminal while Tern runs in the
-  background. In Tern the session can also be parked, and shell panes and
-  other agents can be set aside too.
+> Babysit the PR you just opened.
+
+> Check every morning whether the nightly build passed. If it didn't, find
+> out why.
+
+The agent's `waitingfor` tool picks the wait, the interval, the deadline and
+the follow-up prompt. From then on code watches for the event, so no agent
+runs and no tokens are spent while you wait. When the event arrives, the
+session gets its prompt and carries on. If you closed it, Tern reopens it
+first.
+
+- **Wait for almost anything.** A pull request, a release, a time or a
+  command's result can wake the session by itself. It can also wait for a
+  person or for "when I have time", and those stay on your list until you act.
+  Add a sentence about why you stopped, so you know when you come back.
+- **Close it or park it.** The session's card says whether the pane is safe to
+  close. Parking takes it out of the tab and keeps it running. If the agent is
+  still working, **Close when done** closes the pane once it's safe.
+- **Works in plain omp, best in Tern.** `/wait` and `Ctrl+Alt+B` work in omp in
+  any terminal while Tern runs in the background. In Tern you can also park the
+  session, and set aside shell panes and other agents, without follow-up
+  prompts.
+
+Follow your set-aside sessions wherever you're looking:
+
+- **All of them.** The Waiting tab (`Ctrl+Alt+W`) groups them by who has the
+  next step, and the widget bar counts the ones back on you.
+  [tern-awui](https://github.com/materemias/tern-awui) shows the same list on
+  your phone.
+- **The focused one.** Its card (`Ctrl+Alt+I`) shows the waits and what happened
+  while you were away. It also has the recap, shared links and GitHub issues of
+  an omp session you never set aside.
+- **Without opening anything.** In omp, the row above the prompt box says what
+  the session is waiting for.
 
 [Set sessions aside](docs/waiting.md) explains every use case, what each wait
 watches, what happens when one fires, Seen, Stop and Snooze, when a session is
@@ -135,8 +151,11 @@ to keep when you change the code.
 
 ### Usage
 
-- **No surprise limits.** Every account's usage in one place, with pace
-  ticks and projections that warn you before a limit hits, not after.
+Press `Ctrl+Alt+P` in Tern to see every account's limits, or `Super+A` in
+Plasma and switch to the Usage tab.
+
+- **No surprise limits.** Pace ticks and projections warn you before a limit
+  hits, not after.
 - **Several accounts pooled.** Claude and Codex show a row per account and
   combined bars weighted by plan, plus saved resets and omp's account rotation.
 - **Whatever you're logged in to.** Usage comes from omp first and the
