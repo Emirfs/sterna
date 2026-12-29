@@ -1755,6 +1755,19 @@ class TernHostTests(unittest.TestCase):
                 snapshot = agents._merge_snapshot([], {"bootId": "boot-a", "agents": [old], "history": []}, "boot-a", 5000)
                 self.assertEqual("ternPane" in snapshot["history"][0], held)
 
+    def test_a_starting_tern_does_not_decide_an_awake_pane(self) -> None:
+        for age, held in ((5, True), (61, False)):
+            with self.subTest(age=age):
+                row = {"provider": "omp", "sessionId": "shown", "ternPane": 3, "ternSocket": "/s"}
+                with (
+                    mock.patch.object(agents, "_tern_panes", return_value=({}, {}, {3: False})),
+                    mock.patch.object(agents, "tern_daemons", return_value=[7]),
+                    mock.patch.object(agents, "_start_ms", return_value=int((1000 - age) * 1000)),
+                    mock.patch.object(agents.time, "time", return_value=1000.0),
+                ):
+                    agents._mark_tern_panes([], [], [row])
+                self.assertEqual("ternPane" in row, held)
+
     def test_a_history_row_without_a_session_breaks_no_sweep(self) -> None:
         with mock.patch.object(agents, "_tern_panes", return_value=({}, {}, {3: False})):
             agents._mark_tern_panes([], [], [{"provider": "omp", "ternPane": 3}])

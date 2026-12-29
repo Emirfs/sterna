@@ -710,8 +710,8 @@ def _writer_refusal(provider: str, session_id: str, payload: dict, cwd: str) -> 
     return _refusal(provider, cwd, _session_writer_status(provider, session_id, cwd))
 
 
-# How long a started Tern has to run the agents of the panes it shows again; it
-# types their resume commands into shells, which may start up slowly.
+# How long Launch waits for a Tern that just started to run the agent of a pane
+# it shows. After that it asks to try again (`agents.tern_starting`).
 TERN_RESUME_WAIT = 10.0
 # How long a running Tern has to say what its panes hold.
 TERN_ANSWER_WAIT = 3.0
@@ -761,8 +761,11 @@ def _tern_return(
             if _tern_focus(str(pane), socket) and USE_KWIN:
                 _kwin_activate(agents.tern_window_pids())
             return 0 if here else _BACK
-        if sleeps and (slept is not False or time.monotonic() >= resumed_by):
+        if sleeps and (slept is not False or not agents.tern_starting(socket, pane)):
             return None
+        if sleeps and time.monotonic() >= resumed_by:
+            sys.stderr.write("sterna_focus: Tern is still starting and may resume the session; try again in a minute\n")
+            return 8
         if not sleeps and time.monotonic() >= answer_by:
             sys.stderr.write("sterna_focus: Tern didn't say whether the session sleeps in its pane; try again\n")
             return 8

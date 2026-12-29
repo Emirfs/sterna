@@ -344,16 +344,19 @@ class LaunchTests(unittest.TestCase):
     def test_a_starting_tern_gets_time_to_resume_the_agent_of_a_shown_pane(self) -> None:
         clock = [1000.0]
         row = entry(host="tern", ternPane=3, ternSocket="/s")
-        for age, returned in ((1, focus._BACK), (60, None)):
-            statuses = iter(["absent"] * 20)
+        # Its agent shows up after so many looks; one that takes longer than Launch waits gets no second writer.
+        for age, looks, returned in ((1, 20, focus._BACK), (1, 900, 8), (61, 900, None)):
+            statuses = iter(["absent"] * looks)
             with (
-                self.subTest(age=age),
+                self.subTest(age=age, looks=looks),
                 mock.patch.object(focus, "_tern_ready", return_value=True),
                 mock.patch.object(focus, "_tern_focus", return_value=False),
                 mock.patch.object(focus, "_agent_in_pane", return_value=True),
                 mock.patch.object(focus.agents, "tern_daemons", return_value=[7]),
                 mock.patch.object(focus.agents, "_start_ms", return_value=int((clock[0] - age) * 1000)),
                 mock.patch.object(focus.agents, "_tern_panes", return_value=({}, {}, {3: False})),
+                mock.patch.object(focus.agents.time, "time", side_effect=lambda: clock[0]),
+                mock.patch.object(focus.sys, "stderr", io.StringIO()),
                 mock.patch.object(focus, "_session_writer_status", side_effect=lambda *_: next(statuses, "running")),
                 mock.patch.object(focus, "time", mock.Mock(
                     time=lambda: clock[0], monotonic=lambda: clock[0],

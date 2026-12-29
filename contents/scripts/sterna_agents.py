@@ -2196,6 +2196,14 @@ def tern_daemons(socket: str) -> list[int]:
             if _argv_of(pid)[1:2] == ["daemon"] and socket in _argv_of(pid)]
 
 
+def tern_starting(socket: str, pane: int) -> bool:
+    """Whether the Tern holding `pane` started so lately that a shell there may
+    yet run its session's agent again: Tern resumes shown panes through shells."""
+    daemons = tern_daemons(tern_env(socket, pane)["TERN_PANE_SOCKET"])
+    started = max(map(_start_ms, daemons), default=0)
+    return started > 0 and time.time() * 1000 - started < _WAKE_GRACE_MS
+
+
 def _sleeping_record(old: dict, waking_at: int, now_ms: int) -> dict:
     """The record of a session whose agent Tern stopped, from its last one."""
     record = {
@@ -2299,7 +2307,8 @@ def _mark_tern_panes(records: list[dict], previous: list[dict], closed: Iterable
     for row, socket, pane in undecided:
         sleeps = listings[socket][2]
         slept = sleeps.get(pane) if sleeps else None
-        if sleeps and slept is not True and slept != row["sessionId"]:
+        settled = slept is not False or not tern_starting(socket, pane)
+        if sleeps and settled and slept is not True and slept != row["sessionId"]:
             del row["ternPane"]
             continue
         claim = claims.get(_record_key(row))
