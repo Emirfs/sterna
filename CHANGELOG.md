@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixes
+
+- Agents that babysit a PR fix its reviews unless you ask only to be notified.
+- A notify-only babysit warns that no agent handles the reviews.
+
 ## 2.2.3 (2026-12-29)
 
 ### Fixes

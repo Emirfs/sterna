@@ -75,7 +75,8 @@ for (let i = 0; i < 300 && !log().some((args) => args[0] === "list"); i++) await
 await Bun.sleep(100);
 const call = JSON.parse(process.env.CALL);
 let result = null;
-if (call.tool) result = await tool.execute("t", call.tool, null, null, ctx).then(() => null, (error) => error.message);
+let answer = null;
+if (call.tool) result = await tool.execute("t", call.tool, null, null, ctx).then((done) => { answer = JSON.parse(done.content[0].text); return null; }, (error) => error.message);
 if (call.line) await commands.wait.handler(call.line, ctx);
 if (call.prompts) for (let i = 0; i < 200 && acks().length < call.prompts; i++) await Bun.sleep(50);
 // A tool call's answer is final; a line or prompts wait for the panel's refresh and any late send.
@@ -83,7 +84,7 @@ if (!call.tool) await Bun.sleep(300);
 const panel = widgets["waitingfor-panel"]?.(null, { fg: (_tone, text) => text })?.render(Number(process.env.PANEL_WIDTH || 200)).map((row) => row.slice(1)).join("\n") ?? null;
 handlers.session_shutdown();
 const features = log().find((args) => args[0] === "heartbeat")?.at(-1);
-console.log(JSON.stringify({ panel, result, sent, acks: acks(), features }));
+console.log(JSON.stringify({ panel, result, answer, sent, acks: acks(), features }));
 process.exit(0);
 """
 
@@ -135,6 +136,7 @@ console.log(JSON.stringify([
     line(toolResultSpans({ content: [{ type: "text", text: JSON.stringify(set) }] }, { action: "babysit_pr" })),
     toolResultSpans(error, { action: "babysit_pr" }),
     line(toolResultSpans({ content: [{ type: "text", text: JSON.stringify({ wait: { label: "Later" }, pinned: false, pin_error: "disk full" }) }] }, { action: "add" })),
+    line(toolResultSpans({ content: [{ type: "text", text: JSON.stringify({ ...set, park: "parked: later", warning: "notify only" }) }] }, { action: "babysit_pr" })),
 ]));
 """)
         self.assertEqual(answer[0], "Babysit PR #42 · Ship it")
@@ -144,6 +146,13 @@ console.log(JSON.stringify([
         self.assertEqual(answer[2], [{"t": "✗ ", "s": "error"},
                                      {"t": "A PR needs pr (URL), or number with an optional repo", "s": "error"}])
         self.assertEqual(answer[3], "⚠ Later · not pinned: disk full")
+        self.assertEqual(answer[4], "⚠ PR#42 review on head · 3 steps · notify only · parked")
+
+    def test_only_a_babysit_without_the_fix_warns_that_nobody_handles_reviews(self) -> None:
+        babysit = {"action": "babysit_pr", "repo": "o/r", "number": 7}
+        self.assertNotIn("warning", self.drive({"tool": babysit})["answer"])
+        self.assertNotIn("warning", self.drive({"tool": {**babysit, "no_fix": False}})["answer"])
+        self.assertIn("no agent handles reviews", self.drive({"tool": {**babysit, "no_fix": True}})["answer"]["warning"])
 
     def test_a_literal_check_shows_what_it_saved(self) -> None:
         # The check's own -- became the prompt's: the reading shows it.

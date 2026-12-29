@@ -982,7 +982,9 @@ export function toolResultSpans(result, args): { t: string; s?: string }[] {
 		what = open.length ? open.map((wait) => wait.label).join(" · ") : "no open waits";
 	} else what = { park: "", snooze: "", stop: `Stopped ${args?.wait ?? ""}`.trim() }[args?.action] ?? "Done";
 	const lead = what ? [{ t: what }] : [];
-	return [done ? { t: "✓ ", s: "success" } : { t: "⚠ ", s: "warning" }, ...lead, ...(what ? tail : tail.slice(1))];
+	// A babysit that hands no review to the agent says so, beside a park that did not happen.
+	const warned = answer.warning ? [{ t: " · ", s: "dim" }, { t: answer.warning, s: "warning" }] : [];
+	return [done && !answer.warning ? { t: "✓ ", s: "success" } : { t: "⚠ ", s: "warning" }, ...lead, ...warned, ...(what ? tail : tail.slice(1))];
 }
 
 /** One asked line; undefined on Esc. omp's `input` has no prefill, its editor in prompt style does. */
@@ -2149,7 +2151,8 @@ export default function (pi) {
 		description: [
 			"Wait across turns for an outside event and tell the user when it happens: a PR's review, comments, merge or release, CI, a command's output or a time. Code polls; no tokens until it fires.",
 			"Not for jobs, agents or questions you started this turn: those finish within it, so block on them with the wait tool.",
-			"Use this whenever the user says wait for X, notify me when, or tell me if, and right after you create a pull request (kind pr, or babysit_pr for review, ready and merged). It notifies the user in Tern and on their phone, so it replaces any ntfy call or polling loop of your own.",
+			"Use this whenever the user says wait for X, notify me when, or tell me if. It notifies the user in Tern and on their phone, so it replaces any ntfy call or polling loop of your own.",
+			"Right after you create a pull request, call babysit_pr: when a review lands it sends you a prompt to fix the real findings and answer the rest, also for new comments and conflicts, then it waits for ready and merged. It never merges. Kind pr without a prompt, and babysit_pr with no_fix, only notify the user: nobody handles the review.",
 			"The session can be parked or closed meanwhile; a closed one reopens in Tern by itself when a prompt is due, else it comes back to the user with a Resume button.",
 			"Kinds: pr for a known PR's review_on_head, ready, merged, released, or activity (the next comment, review, merge or close from someone other than the user); release for a repo's next release; command for anything else code can check; time to come back after in or at a clock time (for tomorrow morning, pick a time such as 09:00 yourself); repeat to send prompt on a timer, with until for its stop condition; something for what code can't watch, such as a person's reply, named by what: it never fires and the user stops it or clears its text; later for when the user has time.",
 			"Parking (park on add or babysit_pr, or action park) only takes this session's pane off its tab; it keeps running until the user opens it again, so parking is always safe. Park when the user asks you to set the session aside. Never close the session yourself. Outside Tern nothing parks, and the result says so.",
@@ -2226,7 +2229,7 @@ export default function (pi) {
 				.describe(
 					"add: start once this wait id fires or completes; stopping it stops this step too. Chain only behind waits code watches (pr, release, command, time, repeat); for a step after a something or later, ask the user in your reply to tell you once it happened",
 				),
-			no_fix: z.boolean().optional().describe("babysit_pr: skip the automatic review-fix and comment-answer prompts; comments come to the user"),
+			no_fix: z.boolean().optional().describe("babysit_pr: rarely right; leave it out unless the user explicitly asked to only be notified. It turns off the prompts that have you fix reviews, answer comments and rebase, so they stay unhandled until the user acts"),
 			released: z.boolean().optional().describe("babysit_pr: also wait for a release"),
 			park: z.boolean().optional().describe("add, babysit_pr: also park this session in Tern"),
 			wait: z.string().optional().describe("stop, end_repeat: the wait id"),
@@ -2312,6 +2315,9 @@ export default function (pi) {
 				if (ctx && session === sessionId) setPanel(ctx, () => `Check: ${params.argv.join(" ")} every ${seconds / size}${unit}`);
 			}
 			const result = params.action === "list" ? (answer.sessions?.[0] ?? { waits: [] }) : answer;
+			if (params.action === "babysit_pr" && params.no_fix) {
+				result.warning = "notify only: no agent handles reviews, comments or conflicts; unless the user asked for that, call babysit_pr again without no_fix";
+			}
 			if (parking) result.park = parkNote(answer.parked != null);
 			else if (params.action === "snooze") {
 				result.snooze = answer.hidden
