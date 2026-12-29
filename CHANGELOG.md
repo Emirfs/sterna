@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.2.4 (2026-12-29)
+
 ### Fixes
 
 - Agents that babysit a PR fix its reviews unless you ask only to be notified.
