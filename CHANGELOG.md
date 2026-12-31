@@ -4,7 +4,7 @@
 
 ### Fixes
 
-- Agents list again on Windows when a tab title has characters that the system's code page can't decode.
+- Agents list on Windows when a tab title has characters outside the system's code page. (#6 by @Emirfs)
 
 ## 2.2.4 (2026-12-29)
 
