@@ -120,7 +120,7 @@ drop their `test_` prefix.
 - Build resume commands in `_resume_command` only. Windows gets PowerShell 5.1, which has no `&&` and other quoting. (`windows_resume_commands_are_powershell_lines`)
 - Windows can't list open files and keeps dead parents' pids. Identity there comes from the extension's report, and a parent younger than its child is not one. (`a_parent_younger_than_its_child_is_not_its_parent`)
 - Process readers in `proc_darwin.py` and `proc_windows.py` return empty for a process they can't read, because one protected process must not fail the sweep. (`missing_and_protected_processes_read_as_empty`)
-- Launch Python through `pythonPath` in `host`. `python3` is the Store's stub on Windows and may be an old Apple shim on macOS.
+- Launch Python through `pythonPath` in `host`. `python3` is the Store's stub on Windows and may be an old Apple shim on macOS. On Windows it also turns on UTF-8 mode, or Python decodes the UTF-8 that `tern` prints in the ANSI code page. (`windows_helpers_run_in_utf8_mode`)
 
 ## Luau register limit
 
