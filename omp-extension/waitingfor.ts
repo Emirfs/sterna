@@ -20,7 +20,7 @@ const MENU_FILE = path.join(SCRIPTS, "waiting_menu.json");
 const WINDOWS = process.platform === "win32";
 /**
  * The helpers' interpreter, an argv prefix: on Windows `python3` is the Microsoft Store's stub, and
- * UTF-8 mode makes a check read its output here as it does on the Tern host's ticks.
+ * UTF-8 mode reads what git prints, as in the Tern host's `pythonPath`.
  */
 const PYTHON = WINDOWS ? [...(Bun.which("py") ? ["py", "-3"] : ["python"]), "-X", "utf8"] : ["python3"];
 /** As state_paths.state_dir(): an absolute XDG_STATE_HOME, else %LOCALAPPDATA% on Windows, else ~/.local/state. */

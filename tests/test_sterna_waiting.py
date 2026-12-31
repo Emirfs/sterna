@@ -834,6 +834,17 @@ class ConditionTests(Case):
         self.assertIn("failed 5 times: exit 2: token expired", seen["reason"])
         self.assertEqual(self.session()["next_step"], seen["reason"])
 
+    def test_command_output_reads_as_utf8_else_the_windows_code_page(self) -> None:
+        outputs = {"utf-8": "café\r\nok\n".encode()}
+        if WINDOWS:
+            outputs["ansi"] = "café\r\nok\n".encode("mbcs")
+        for name, output in outputs.items():
+            with self.subTest(name):
+                script = f"import sys; sys.stdout.buffer.write({output!r})"
+                self.assertEqual(waiting._run_argv([sys.executable, "-c", script], None), (0, "café\nok\n", ""))
+        with mock.patch.object(waiting.state_paths, "WINDOWS", False):
+            self.assertEqual(waiting._output_text(b"caf\xe9"), "caf�")
+
     def test_command_timeout_counts_as_failure(self) -> None:
         with mock.patch.object(waiting, "COMMAND_TIMEOUT_S", 0.2):
             code, _, error = waiting._run_argv([sys.executable, "-c", "import time; time.sleep(30)"], None)
